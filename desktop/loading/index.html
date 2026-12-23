@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark" />
+    <title>Attack Stack</title>
+    <style>
+      body {
+        display: grid;
+        place-items: center;
+        height: 100vh;
+        margin: 0;
+        background: #1a222b;
+        color: #e9eef3;
+        font: 1.1875rem/1.5 "Segoe UI", system-ui, sans-serif;
+      }
+      #failed,
+      body:has(#failed:target) #starting {
+        display: none;
+      }
+      #failed:target {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="starting" role="status">Starting Attack Stack…</p>
+    <p id="failed" role="alert">
+      Attack Stack stopped unexpectedly. Close this window and open it again.
+    </p>
+  </body>
+</html>

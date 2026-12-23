@@ -1,0 +1,112 @@
+"""The parts every attack scenario is made of."""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from .world import Side, World
+
+
+@dataclass(frozen=True)
+class Technique:
+    """A MITRE ATT&CK technique."""
+
+    id: str
+    name: str
+    kind: str
+
+    @property
+    def url(self) -> str:
+        return f"https://attack.mitre.org/techniques/{self.id.replace('.', '/')}/"
+
+
+@dataclass(frozen=True)
+class Stage:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Vulnerability:
+    id: str
+    name: str
+    detail: str
+    is_open: Callable[[World], bool]
+
+
+@dataclass(frozen=True)
+class Command:
+    """One command and what the terminal prints back."""
+
+    text: str
+    output: str = ""
+    prompt: str = "$"
+
+
+@dataclass
+class Result:
+    """What the engine says happened."""
+
+    worked: bool
+    commands: list[Command]
+    summary: str
+
+
+@dataclass(frozen=True)
+class Move:
+    """One thing a side can do on its turn.
+
+    `available` uses only what that side knows. `run` uses the true state, so a move
+    can be worth trying and still fail.
+    """
+
+    id: str
+    side: Side
+    title: str
+    seconds: int
+    available: Callable[[World], bool]
+    run: Callable[[World, random.Random], Result]
+    # Plain-English teaching text, shown when no AI writes the explanation.
+    lesson: str
+    prevention: str
+    # How strongly the built-in rules prefer this move. Zero means never.
+    weight: Callable[[World], float]
+    why: str
+    next_step: str
+    stage: str | None = None
+    technique: Technique | None = None
+    # Attacker: the vulnerability used. Defender: the vulnerabilities this can fix.
+    vulnerabilities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Scenario:
+    id: str
+    name: str
+    summary: str
+    attacker_goal: str
+    defender_goal: str
+    stages: tuple[Stage, ...]
+    vulnerabilities: tuple[Vulnerability, ...]
+    moves: tuple[Move, ...]
+    new_world: Callable[[random.Random], World]
+    # True while the attacker has a session or any working way back in.
+    attacker_has_way_in: Callable[[World], bool]
+    asset: str
+    max_turns: int = 40
+    # Turns the defender gets to clean up once the attacker has run out of options.
+    cleanup_turns: int = 6
+    _by_id: dict[str, Move] = field(init=False, repr=False, default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._by_id.update({m.id: m for m in self.moves})
+        if len(self._by_id) != len(self.moves):
+            raise ValueError(f"Scenario {self.id} has two moves with the same id")
+
+    def move(self, move_id: str) -> Move:
+        return self._by_id[move_id]
+
+    def available(self, world: World, side: Side) -> list[Move]:
+        return [m for m in self.moves if m.side == side and m.available(world)]

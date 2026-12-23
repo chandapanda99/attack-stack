@@ -1,0 +1,67 @@
+/* Every shared value lives here. Other files only use these names. */
+
+@font-face {
+  font-family: "Atkinson Next";
+  src: url("fonts/atkinson-next.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+/* Atkinson Hyperlegible keeps look-alikes such as 0 and O, or l and 1, apart.
+   That matters when people read commands. */
+@font-face {
+  font-family: "Atkinson Mono";
+  src: url("fonts/atkinson-mono.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+
+  --font-text: "Atkinson Next", "Segoe UI", system-ui, sans-serif;
+  --font-terminal: "Atkinson Mono", Consolas, ui-monospace, monospace;
+
+  --text-small: 0.875rem;
+  --text-body: 1rem;
+  --text-lead: 1.1875rem;
+  --text-heading: 1.5rem;
+  --text-title: 2.25rem;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-12: 3rem;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+
+  --ground: #1a222b;
+  --surface: #25303b;
+  --ink: #e9eef3;
+  --ink-soft: #b1bfcc;
+  --line: #3d4b59;
+  --line-strong: #8496a8;
+  --problem: #ffa3ae;
+  --problem-ground: #45242b;
+
+  /* The two sides. Orange and blue stay apart for color-blind readers. */
+  --attacker: #ffa56b;
+  --attacker-ground: #45291a;
+  --defender: #7fc0fb;
+  --defender-ground: #1b3853;
+  --on-side: #16202b;
+
+  /* The terminals */
+  --attacker-screen: #2f1c12;
+  --attacker-screen-ink: #f7ebe3;
+  --attacker-screen-soft: #dcb9a2;
+  --attacker-screen-mark: #ffa56b;
+  --defender-screen: #13263a;
+  --defender-screen-ink: #e6f0fa;
+  --defender-screen-soft: #a5c3df;
+  --defender-screen-mark: #7fc0fb;
+}

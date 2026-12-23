@@ -1,0 +1,185 @@
+"""The state of both simulated machines.
+
+Nothing here touches a real network, account or file. A "command" only ever changes
+the values in these classes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from ipaddress import ip_address, ip_network
+from typing import Literal
+
+SSH = 22
+Side = Literal["attacker", "defender"]
+
+
+def other(side: Side) -> Side:
+    return "defender" if side == "attacker" else "attacker"
+
+
+@dataclass
+class FirewallRule:
+    """One ufw rule. The first rule that matches a connection wins."""
+
+    action: Literal["allow", "deny"]
+    source: str = "any"
+    port: int | None = None
+
+    def matches(self, address: str, port: int) -> bool:
+        if self.port is not None and self.port != port:
+            return False
+        return self.source == "any" or ip_address(address) in ip_network(self.source)
+
+
+@dataclass
+class Account:
+    name: str
+    password: str
+    weak_password: bool = False
+    locked: bool = False
+    # Programs this account may run as root without a password.
+    sudo_without_password: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Session:
+    """An open SSH session on the defender's machine."""
+
+    login: str
+    source: str
+    terminal: str
+    # Becomes "root" when the attacker escalates inside a normal user's session.
+    acting_as: str
+
+
+@dataclass
+class LogLine:
+    clock: int
+    unit: Literal["ssh", "sudo"]
+    text: str
+
+
+@dataclass
+class DefenderMachine:
+    hostname: str
+    address: str
+    accounts: dict[str, Account]
+    firewall: list[FirewallRule]
+    office_network: str
+    secret_file: str
+    services: dict[int, tuple[str, str]]
+    banned: set[str] = field(default_factory=set)
+    password_logins: bool = True
+    root_key_logins: bool = True
+    root_keys: list[str] = field(default_factory=list)
+    secret_encrypted: bool = False
+    sessions: list[Session] = field(default_factory=list)
+    logs: list[LogLine] = field(default_factory=list)
+
+    def firewall_allows(self, address: str, port: int) -> bool:
+        for rule in self.firewall:
+            if rule.matches(address, port):
+                return rule.action == "allow"
+        return False
+
+    def reachable(self, address: str, port: int = SSH) -> bool:
+        if port == SSH and address in self.banned:
+            return False
+        return self.firewall_allows(address, port)
+
+    def open_to_everyone(self, port: int = SSH) -> bool:
+        return any(
+            rule.action == "allow" and rule.source == "any" and rule.port in (None, port)
+            for rule in self.firewall
+        )
+
+    def end_sessions(self, *, login: str | None = None, source: str | None = None) -> int:
+        """Close matching sessions and return how many were closed."""
+        keep = [
+            s
+            for s in self.sessions
+            if (login is not None and s.login != login)
+            or (source is not None and s.source != source)
+        ]
+        closed = len(self.sessions) - len(keep)
+        self.sessions = keep
+        return closed
+
+
+@dataclass
+class AttackerMachine:
+    addresses: list[str]
+    current: int = 0
+    guesses_done: int = 0
+    stolen: bool = False
+
+    @property
+    def address(self) -> str:
+        return self.addresses[self.current]
+
+    @property
+    def spare_addresses(self) -> list[str]:
+        return self.addresses[self.current + 1 :]
+
+
+@dataclass
+class AttackerKnowledge:
+    """What the attacker has learned. It is never shared with the defender."""
+
+    ssh_found: bool = False
+    password: str | None = None
+    sudo_rule: bool = False
+    backdoor_planted: bool = False
+    # Ways in that have already failed and are not worth trying again.
+    unreachable: set[str] = field(default_factory=set)
+    passwords_refused: bool = False
+    backdoor_refused: bool = False
+    file_unreadable: bool = False
+
+
+@dataclass
+class DefenderKnowledge:
+    """What the defender has found in its own logs and command output."""
+
+    probe_seen: bool = False
+    failed_logins_from: set[str] = field(default_factory=set)
+    accepted_logins_from: set[str] = field(default_factory=set)
+    # Addresses the defender has already blocked.
+    blocked: set[str] = field(default_factory=set)
+    sessions: set[str] = field(default_factory=set)
+    root_shell_seen: bool = False
+    backdoor_seen: bool = False
+    logs_read_to: int = 0
+    sudo_logs_read_to: int = 0
+
+    @property
+    def attack_seen(self) -> bool:
+        return bool(
+            self.failed_logins_from
+            or self.accepted_logins_from
+            or self.root_shell_seen
+            or self.backdoor_seen
+        )
+
+    @property
+    def hostile_addresses(self) -> set[str]:
+        return self.failed_logins_from | self.accepted_logins_from
+
+
+@dataclass
+class World:
+    defender: DefenderMachine
+    attacker: AttackerMachine
+    clock: int = 0
+    attacker_knows: AttackerKnowledge = field(default_factory=AttackerKnowledge)
+    defender_knows: DefenderKnowledge = field(default_factory=DefenderKnowledge)
+
+    def log(self, unit: Literal["ssh", "sudo"], text: str) -> None:
+        self.defender.logs.append(LogLine(self.clock, unit, text))
+
+    @property
+    def attacker_session(self) -> Session | None:
+        """The attacker's most powerful open session, if there is one."""
+        sessions = [s for s in self.defender.sessions if s.source in self.attacker.addresses]
+        return max(sessions, key=lambda s: s.acting_as == "root", default=None)

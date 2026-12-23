@@ -1,0 +1,182 @@
+"""Talks to whichever provider a connection names. Only this file knows Pydantic AI."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from urllib.parse import urlparse
+
+from pydantic import BaseModel
+from pydantic_ai import Agent, ModelRetry, PromptedOutput
+from pydantic_ai import exceptions as errors
+from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
+
+from .connections import Connection
+
+ANSWER_LIMIT = 8000
+CLOUD_TIMEOUT = 90.0
+LOCAL_TIMEOUT = 240.0
+
+
+class AIUnavailable(Exception):
+    """The AI gave no usable answer. The message is written for the user."""
+
+
+class InvalidAnswer(ValueError):
+    """Raised by a check to make the AI try again, with the reason."""
+
+
+def build_model(connection: Connection, key: str | None) -> Model:
+    match connection.kind:
+        case "openai":
+            from pydantic_ai.models.openai import OpenAIResponsesModel
+            from pydantic_ai.providers.openai import OpenAIProvider
+
+            return OpenAIResponsesModel(connection.model, provider=OpenAIProvider(api_key=key))
+        case "azure":
+            from pydantic_ai.models.openai import OpenAIChatModel
+            from pydantic_ai.providers.azure import AzureProvider
+
+            provider = AzureProvider(
+                azure_endpoint=azure_address(connection),
+                api_version=connection.api_version,
+                api_key=key,
+            )
+            return OpenAIChatModel(connection.model, provider=provider)
+        case "claude":
+            from pydantic_ai.models.anthropic import AnthropicModel
+            from pydantic_ai.providers.anthropic import AnthropicProvider
+
+            return AnthropicModel(connection.model, provider=AnthropicProvider(api_key=key))
+        case "ollama":
+            from pydantic_ai.models.ollama import OllamaModel
+            from pydantic_ai.providers.ollama import OllamaProvider
+
+            provider = OllamaProvider(base_url=ollama_address(connection), api_key=key)
+            return OllamaModel(connection.model, provider=provider)
+        case "compatible":
+            from pydantic_ai.models.openai import OpenAIChatModel
+            from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+
+            provider = OpenAICompatibleProvider(
+                "compatible", base_url=connection.address, api_key=key
+            )
+            return OpenAIChatModel(connection.model, provider=provider)
+
+
+def azure_address(connection: Connection) -> str:
+    """Accept the plain resource address and add the path Azure's current API needs."""
+    address = (connection.address or "").rstrip("/")
+    if connection.api_version or urlparse(address).path.strip("/"):
+        return address + "/"
+    return f"{address}/openai/v1/"
+
+
+def ollama_address(connection: Connection) -> str:
+    address = (connection.address or "").rstrip("/")
+    return address if urlparse(address).path.strip("/") else f"{address}/v1"
+
+
+class AIClient:
+    """Asks a connection for an answer in a fixed format and checks it."""
+
+    def __init__(self, make_model: Callable[[Connection, str | None], Model] = build_model):
+        self._make_model = make_model
+        # Models that only manage the fixed format when it is described in the prompt.
+        self._needs_prompted_format: set[tuple[str, str | None, str]] = set()
+
+    async def ask[T: BaseModel](
+        self,
+        connection: Connection,
+        key: str | None,
+        *,
+        instructions: str,
+        prompt: str,
+        answer: type[T],
+        check: Callable[[T], None] | None = None,
+    ) -> T:
+        identity = (connection.kind, connection.address, connection.model)
+        try:
+            model = self._make_model(connection, key)
+            if identity not in self._needs_prompted_format:
+                try:
+                    return await self._run(connection, model, instructions, prompt, answer, check)
+                except _FORMAT_PROBLEMS as problem:
+                    if isinstance(problem, _NOT_FORMAT_PROBLEMS):
+                        raise
+            reply = await self._run(
+                connection, model, instructions, prompt, answer, check, prompted=True
+            )
+            self._needs_prompted_format.add(identity)
+            return reply
+        except Exception as problem:
+            raise AIUnavailable(describe(problem, connection)) from problem
+
+    async def _run[T: BaseModel](
+        self,
+        connection: Connection,
+        model: Model,
+        instructions: str,
+        prompt: str,
+        answer: type[T],
+        check: Callable[[T], None] | None,
+        prompted: bool = False,
+    ) -> T:
+        agent = Agent(
+            model,
+            output_type=PromptedOutput(answer) if prompted else answer,
+            instructions=instructions,
+            retries=2,
+            model_settings=ModelSettings(max_tokens=ANSWER_LIMIT),
+        )
+
+        if check is not None:
+
+            @agent.output_validator
+            def validate(value: T) -> T:
+                try:
+                    check(value)
+                except InvalidAnswer as problem:
+                    raise ModelRetry(str(problem)) from problem
+                return value
+
+        local = connection.kind == "ollama"
+        result = await agent.run(prompt, timeout=LOCAL_TIMEOUT if local else CLOUD_TIMEOUT)
+        return result.output
+
+
+_FORMAT_PROBLEMS = (errors.UnexpectedModelBehavior, errors.ModelRequestRejectedError)
+_NOT_FORMAT_PROBLEMS = (
+    errors.ContentFilterError,
+    errors.ModelAuthenticationError,
+    errors.ModelNotFoundError,
+    errors.ModelContextWindowExceededError,
+)
+
+
+def describe(problem: Exception, connection: Connection) -> str:
+    """Say what went wrong and what to do about it."""
+    name = connection.name
+    match problem:
+        case errors.ContentFilterError():
+            return f"{name} declined to answer."
+        case errors.ModelAuthenticationError():
+            return f"{name} did not accept the key. Check the key in AI settings."
+        case errors.ModelNotFoundError():
+            return f'{name} has no model called "{connection.model}". Check the model name.'
+        case errors.ModelQuotaExceededError():
+            return f"The account for {name} has run out of credit or quota."
+        case errors.ModelRateLimitError():
+            return f"{name} is limiting requests. Wait a minute, then try again."
+        case errors.ModelTimeoutError() | errors.ModelRequestTimeout() | errors.RunTimedOut():
+            return f"{name} took too long to answer."
+        case errors.ModelConnectionError():
+            return f"Could not reach {name}. Check the address and that the service is running."
+        case errors.ModelUnavailableError() | errors.ModelServerError():
+            return f"{name} is having problems right now. Try again later."
+        case errors.UnexpectedModelBehavior():
+            return f"{name} did not answer in the format the app needs. Try a more capable model."
+        case errors.ModelHTTPError(status_code=status):
+            return f"{name} rejected the request (error {status})."
+        case _:
+            return f"{name} could not be used ({type(problem).__name__})."

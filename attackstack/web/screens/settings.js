@@ -80,7 +80,7 @@ export async function settingsScreen() {
           { class: "section" },
           h("h2", {}, "AI services"),
           settings.file_problem && h("p", { class: "notice" }, `${settings.file_problem} Fix it, then restart Attack Stack.`),
-          settings.file && h("p", { class: "path-text" }, `Settings file: ${settings.file}`),
+          settings.file && h("p", {}, `Loaded from ${settings.file}.`),
           settings.connections.length === 0 && editing !== "new" && h("p", {}, "You have not added a service yet."),
           h(
             "ul",
@@ -187,7 +187,6 @@ export async function settingsScreen() {
           {},
           h("h3", {}, connection.name),
           h("p", { class: "soft" }, `${kind.name.split(",")[0]}, ${connection.model}`),
-          connection.address && h("p", { class: "soft small" }, connection.address),
           connection.from_file && h("p", { class: "soft small" }, "From your settings file"),
           missingKey(connection, kind),
         ),
@@ -198,12 +197,19 @@ export async function settingsScreen() {
   }
 
   function missingKey(connection, kind) {
-    const variable = connection.missing_variable;
-    if (variable) {
-      return h("p", { class: "lost" }, `The environment variable ${variable} is not set. Set it, then restart Attack Stack.`);
+    const say = (text) => h("p", { class: "lost" }, text);
+    if (connection.key_problem === "looks_like_a_key") {
+      return say(
+        "key_env seems to hold the key itself. Put the key in a .env file next to ai-settings.toml, write only the variable's name in key_env, then restart Attack Stack.",
+      );
+    }
+    if (connection.key_problem === "not_set") {
+      return say(
+        "No key was found under the name in key_env. Add that name and the key to a .env file next to ai-settings.toml, then restart Attack Stack.",
+      );
     }
     if (!kind.needsKey || connection.has_key) return null;
-    return h("p", { class: "lost" }, "The key is missing. Edit this service to add it.");
+    return say("The key is missing. Edit this service to add it.");
   }
 
   function form(connection) {

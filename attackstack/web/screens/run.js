@@ -7,6 +7,7 @@ import { explanationParts, turnFacts } from "../turn.js";
 import { VERDICT } from "../verdict.js";
 import { startScreen } from "./start.js";
 
+const MANUAL = "manual";
 const PAUSE_AFTER_TURN = { slow: 9000, normal: 4500, fast: 1500 };
 const SIDES = { attacker: "Attacker", defender: "Defender" };
 
@@ -14,8 +15,8 @@ export async function runScreen() {
   const run = session.run;
   if (!run) return startScreen();
 
-  let playing = run.turns.length === 0;
-  let speed = "normal";
+  let playing = false;
+  let speed = MANUAL;
   let skipping = false;
   let busy = false;
   let gone = false;
@@ -31,7 +32,7 @@ export async function runScreen() {
   const explain = h("section", { class: "panel explain", tabindex: "0", "aria-label": "Explanation" });
   const score = h("dl", { class: "score" });
   const main = h("button", { class: "button main", onclick: togglePlaying });
-  const next = h("button", { class: "button", onclick: () => advance() }, "Next turn");
+  const next = h("button", { class: "button", onclick: playNext }, "Next turn");
   const skip = h("button", { class: "button wide", onclick: skipToEnd }, "Skip to the end");
   const results = h("a", { class: "button main wide", href: "#/results" }, "See the results");
   const speeds = h(
@@ -41,15 +42,13 @@ export async function runScreen() {
     choice(
       "Speed",
       [
+        [MANUAL, "Manual"],
         ["slow", "Slow"],
         ["normal", "Normal"],
         ["fast", "Fast"],
       ],
       speed,
-      (value) => {
-        speed = value;
-        schedule();
-      },
+      changeSpeed,
     ),
   );
   const playback = h("div", { class: "actions" }, main, next);
@@ -103,6 +102,25 @@ export async function runScreen() {
       skipping = false;
     }
     render();
+  }
+
+  /** Manual waits for "Next turn". Leaving it starts the timed playback. */
+  function changeSpeed(value) {
+    if (value === MANUAL) {
+      playing = skipping = false;
+    } else if (speed === MANUAL) {
+      playing = true;
+      follow();
+    }
+    speed = value;
+    render();
+    schedule();
+  }
+
+  function playNext() {
+    if (busy) return;
+    following = true;
+    advance();
   }
 
   function skipToEnd() {
@@ -228,7 +246,12 @@ export async function runScreen() {
 
     const over = Boolean(run.results);
     main.textContent = playing ? "Pause" : "Play";
-    next.disabled = busy || playing;
+    // In manual there is nothing to pause, except while it plays to the end.
+    main.hidden = speed === MANUAL && !playing;
+    next.classList.toggle("main", main.hidden);
+    next.disabled = playing;
+    // Not `disabled`, which would take the keyboard focus away after every turn.
+    next.setAttribute("aria-disabled", busy);
     playback.hidden = speeds.hidden = skip.hidden = over;
     skip.disabled = skipping;
     skip.textContent = skipping ? "Playing to the end…" : "Skip to the end";
@@ -244,6 +267,7 @@ export async function runScreen() {
     if (!turn) {
       explain.replaceChildren(
         h("h2", {}, "The attacker moves first"),
+        h("p", {}, "Select Next turn to play each move, or choose a speed to let the run play by itself."),
         h("p", {}, "Each move appears in a terminal above and is explained here. Select any move to read about it again."),
       );
       return;

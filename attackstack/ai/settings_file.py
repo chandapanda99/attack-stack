@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import io
 import os
+import re
 import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
+from dotenv import dotenv_values
 from platformdirs import user_config_path
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from .connections import ROLES, Connection, ConnectionInput, Role, check_key
 
 FILE_NAME = "ai-settings.toml"
+KEYS_FILE_NAME = ".env"
 RULES = "rules"
 NO_KEY = "This service needs a key. Add key_env, with the name of a variable that holds it."
+
+
+KeyProblem = Literal["not_set", "looks_like_a_key"]
 
 
 class FileProblem(ValueError):
@@ -32,7 +40,8 @@ class _Service(BaseModel):
     model: str
     address: str | None = None
     api_version: str | None = None
-    key_env: str | None = None
+    # Hidden like the key, because people paste the key itself here by mistake.
+    key_env: SecretStr | None = None
     key: SecretStr | None = None
 
 
@@ -57,8 +66,12 @@ class FileSettings:
     connections: list[Connection] = field(default_factory=list)
     roles: dict[Role, str | None] = field(default_factory=lambda: dict.fromkeys(ROLES))
     keys: dict[str, str] = field(default_factory=dict)
-    # Environment variables that a service names but that are not set, by connection id.
-    missing: dict[str, str] = field(default_factory=dict)
+    # Why a service has no key, by connection id. Never what the file says in key_env.
+    key_problems: dict[str, KeyProblem] = field(default_factory=dict)
+
+    @property
+    def place(self) -> str:
+        return describe_place(self.path)
 
 
 def find_file() -> Path | None:
@@ -67,6 +80,12 @@ def find_file() -> Path | None:
     if not getattr(sys, "frozen", False):
         places.insert(0, Path(__file__).resolve().parents[2] / FILE_NAME)
     return next((place for place in places if place.is_file()), None)
+
+
+def describe_place(path: Path) -> str:
+    """Which file this is, without showing the full path."""
+    in_project = path.parent == Path(__file__).resolve().parents[2]
+    return f"{FILE_NAME} in {'the project folder' if in_project else 'your settings folder'}"
 
 
 def read_file(path: Path, environment: Mapping[str, str] = os.environ) -> FileSettings:
@@ -82,10 +101,11 @@ def read_file(path: Path, environment: Mapping[str, str] = os.environ) -> FileSe
     except tomllib.TOMLDecodeError as problem:
         raise FileProblem(f"The file is not valid TOML: {problem}.") from None
 
+    keys_file = _read_keys_file(path.with_name(KEYS_FILE_NAME))
     loaded = FileSettings(path)
     by_name: dict[str, str] = {}
     for service in content.service:
-        connection, key = _connection(service, environment)
+        connection, key = _connection(service, environment, keys_file)
         if connection.name in by_name or connection.name.lower() == RULES:
             raise FileProblem(f'Give every service its own name. "{connection.name}" is taken.')
         by_name[connection.name] = connection.id
@@ -93,7 +113,10 @@ def read_file(path: Path, environment: Mapping[str, str] = os.environ) -> FileSe
         if key:
             loaded.keys[connection.id] = key
         elif service.key_env:
-            loaded.missing[connection.id] = service.key_env
+            name = service.key_env.get_secret_value()
+            loaded.key_problems[connection.id] = (
+                "looks_like_a_key" if _looks_like_a_key(name) else "not_set"
+            )
 
     chosen: dict[Role, str | None] = {
         "attacker": content.players.attacker,
@@ -112,7 +135,26 @@ def read_file(path: Path, environment: Mapping[str, str] = os.environ) -> FileSe
     return loaded
 
 
-def _connection(service: _Service, environment: Mapping[str, str]) -> tuple[Connection, str | None]:
+def _read_keys_file(path: Path) -> dict[str, str]:
+    """The variables in a .env file beside the settings file. The app's own stay as they are."""
+    if not path.is_file():
+        return {}
+    try:
+        content = path.read_bytes()
+        # Windows PowerShell writes UTF-16 when it creates a file with > or Out-File.
+        utf_16 = content.startswith((b"\xff\xfe", b"\xfe\xff"))
+        text = content.decode("utf-16" if utf_16 else "utf-8-sig")
+    except OSError:
+        raise FileProblem(f"The {KEYS_FILE_NAME} file beside it could not be opened.") from None
+    except UnicodeDecodeError:
+        raise FileProblem(f"Save the {KEYS_FILE_NAME} file beside it as UTF-8 text.") from None
+    values = dotenv_values(stream=io.StringIO(text), interpolate=False)
+    return {name: value for name, value in values.items() if value}
+
+
+def _connection(
+    service: _Service, environment: Mapping[str, str], keys_file: Mapping[str, str]
+) -> tuple[Connection, str | None]:
     where = f'Service "{service.name}"'
     if service.key and service.key_env:
         raise FileProblem(f"{where}: use key_env or key, not both.")
@@ -130,7 +172,8 @@ def _connection(service: _Service, environment: Mapping[str, str]) -> tuple[Conn
     connection = Connection(id=f"file-{identity}", **data.model_dump())
 
     if service.key_env:
-        key = environment.get(service.key_env, "").strip() or None
+        name = service.key_env.get_secret_value().strip()
+        key = environment.get(name, "").strip() or keys_file.get(name, "").strip() or None
     else:
         key = service.key.get_secret_value().strip() or None if service.key else None
     # A variable that is not set is shown as a missing key, so the rest still loads.
@@ -140,6 +183,13 @@ def _connection(service: _Service, environment: Mapping[str, str]) -> tuple[Conn
         except ValueError as problem:
             raise FileProblem(f"{where}: {problem}") from None
     return connection, key
+
+
+def _looks_like_a_key(name: str) -> bool:
+    name = name.strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return True
+    return len(name) >= 24 and "_" not in name and any(c.isdigit() for c in name)
 
 
 def _describe(problem: ValidationError) -> str:

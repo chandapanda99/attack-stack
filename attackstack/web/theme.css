@@ -16,17 +16,26 @@
   font-display: swap;
 }
 
+/* Only for the app's name. It has one weight, and small letters look like capitals. */
+@font-face {
+  font-family: "Glitch Goblin";
+  src: url("fonts/GlitchGoblin-2O87v.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
 
   --font-text: "Atkinson Next", "Segoe UI", system-ui, sans-serif;
-  --font-terminal: "Atkinson Mono", Consolas, ui-monospace, monospace;
+  --font-terminal: Consolas, "Atkinson Mono", ui-monospace, monospace;
+  --font-brand: "Glitch Goblin", var(--font-text);
 
-  --text-small: 0.875rem;
+  --text-small: 0.75rem;
   --text-body: 1rem;
-  --text-lead: 1.1875rem;
-  --text-heading: 1.5rem;
-  --text-title: 2.25rem;
+  --text-lead: 1.175rem;
+  --text-heading: 1.25rem;
+  --text-title: 2.5rem;
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -39,8 +48,8 @@
   --radius-control: 6px;
   --radius-panel: 10px;
 
-  --ground: #1a222b;
-  --surface: #25303b;
+  --ground: #051428;
+  --surface: #0a1e3c;
   --ink: #e9eef3;
   --ink-soft: #b1bfcc;
   --line: #3d4b59;
@@ -49,10 +58,10 @@
   --problem-ground: #45242b;
 
   /* The two sides. Orange and blue stay apart for color-blind readers. */
-  --attacker: #ffa56b;
-  --attacker-ground: #45291a;
-  --defender: #7fc0fb;
-  --defender-ground: #1b3853;
+  --attacker: #ff1932;
+  --attacker-ground: #640a0f;
+  --defender: #64aafa;
+  --defender-ground: #0f374b;
   --on-side: #16202b;
 
   /* The terminals */

@@ -26,7 +26,7 @@ from ..ai.connections import (
     is_loopback,
 )
 from ..ai.players import ExplanationReply, Level, Players
-from ..ai.settings_file import FileProblem, find_file, read_file
+from ..ai.settings_file import FileProblem, describe_place, find_file, read_file
 from ..engine.game import Run, Turn, technique_dict
 from ..scenarios import SCENARIOS
 
@@ -93,7 +93,7 @@ def open_settings() -> SettingsStore:
     try:
         return SettingsStore(file=read_file(path))
     except FileProblem as problem:
-        return SettingsStore(file_problem=f"{path} was not used. {problem}")
+        return SettingsStore(file_problem=f"{describe_place(path)} was not used. {problem}")
 
 
 def create_app(store: SettingsStore | None = None, players: Players | None = None) -> FastAPI:
@@ -103,19 +103,28 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
     api = APIRouter(prefix="/api")
 
     def connection_dict(connection: Connection) -> dict[str, Any]:
-        """Never includes the key, only whether there is one."""
-        return {
+        """Never includes the key or what a settings file says about it."""
+        shown = {
             **connection.model_dump(),
             "has_key": store.keys.get(connection.id) is not None,
-            "from_file": store.file is not None and connection in store.file.connections,
-            "missing_variable": store.file.missing.get(connection.id) if store.file else None,
+            "from_file": False,
+            "key_problem": None,
         }
+        if store.file and connection in store.file.connections:
+            # The page cannot edit these, so it does not need to know where they are.
+            shown |= {
+                "address": None,
+                "api_version": None,
+                "from_file": True,
+                "key_problem": store.file.key_problems.get(connection.id),
+            }
+        return shown
 
     def settings_dict() -> dict[str, Any]:
         return {
             "connections": [connection_dict(c) for c in store.connections],
             "roles": store.roles,
-            "file": str(store.file.path) if store.file else None,
+            "file": store.file.place if store.file else None,
             "file_problem": store.file_problem,
             "remembers_keys": store.keys.remembers,
         }

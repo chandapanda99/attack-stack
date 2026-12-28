@@ -20,6 +20,9 @@ uv run main.py
 Your browser opens at http://127.0.0.1:8470. Use `--port` to pick another port, or
 `--no-browser` to start only the server.
 
+A run waits for you: select **Next turn** to play each move, or choose a speed to let it play by
+itself.
+
 ## Let AI agents play
 
 Without any setup, built-in rules play both sides. To use AI agents, open **AI settings** in
@@ -42,13 +45,15 @@ Copy `ai-settings.example.toml` to `ai-settings.toml` and fill it in. Attack Sta
 time it starts. Git ignores that file. The Windows app has no project folder, so there the file
 goes in `%LOCALAPPDATA%\AttackStack`.
 
-Keep the key itself in an environment variable and name that variable in the file:
+Keep the key itself out of that file. Put it in a file called `.env` in the same folder, which Git
+also ignores:
 
 ```
-setx OPENAI_API_KEY "your key"
+OPENAI_API_KEY=your-key
 ```
 
-Open a new terminal afterwards, because `setx` does not change the one you are in.
+Then write only the name in `ai-settings.toml`: `key_env = "OPENAI_API_KEY"`. An environment variable
+with that name works too, and is used first if both are set.
 
 If a service stops answering during a run, the built-in rules take that turn and the screen says
 so.

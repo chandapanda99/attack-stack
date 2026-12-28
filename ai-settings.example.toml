@@ -11,7 +11,8 @@ explanations = "rules"
 
 # One [[service]] block for each AI service. Remove the # to use one of the others.
 #
-# key_env is the name of an environment variable that holds the key, not the key itself.
+# key_env is the name of a variable that holds the key, not the key itself. Set the variable in a
+# .env file next to this one, with a line such as OPENAI_API_KEY=your-key, or in Windows itself.
 # You can write key = "..." instead, but then the key sits in this file as plain text.
 [[service]]
 name = "OpenAI"

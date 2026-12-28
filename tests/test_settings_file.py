@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -71,10 +72,10 @@ def test_services_from_the_file_are_changed_in_the_file(open_store):
         store.update(connection.id, ConnectionInput(**connection.model_dump()), None)
 
 
-async def test_a_variable_that_is_not_set_is_named(open_store):
+async def test_a_variable_that_is_not_set_is_reported(open_store):
     store = open_store(OPENAI + 'key_env = "MY_KEY"\n')
     connection = store.connections[0]
-    assert store.file.missing == {connection.id: "MY_KEY"}
+    assert store.file.key_problems == {connection.id: "not_set"}
     with pytest.raises(AIUnavailable, match="has no key"):
         await Players(store).test(connection)
 
@@ -108,9 +109,57 @@ def test_a_file_saved_by_notepad_works(write):
     assert read_file(write(LOCAL, "utf-8-sig"), {}).connections[0].name == "Local"
 
 
-def test_the_example_file_works():
+def test_the_example_file_works(write):
     example = Path(__file__).parent.parent / "ai-settings.example.toml"
-    assert read_file(example, {"OPENAI_API_KEY": KEY}).missing == {}
+    path = write(example.read_text("utf-8"))  # A copy, away from any real .env file.
+    assert read_file(path, {"OPENAI_API_KEY": KEY}).key_problems == {}
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+@pytest.mark.parametrize("line", [f"MY_KEY={KEY}", f'MY_KEY = "{KEY}"', f"export MY_KEY='{KEY}'"])
+def test_a_key_can_come_from_an_env_file(write, line, encoding):
+    path = write(OPENAI + 'key_env = "MY_KEY"\n')
+    path.with_name(".env").write_text(f"# Keys\nOTHER=1\n{line}\n", encoding)
+    loaded = read_file(path, {"MY_KEY": ""})
+    assert list(loaded.keys.values()) == [KEY]
+    assert loaded.key_problems == {}
+    assert "MY_KEY" not in os.environ
+
+
+def test_a_variable_that_is_set_wins_over_the_env_file(write):
+    path = write(OPENAI + 'key_env = "MY_KEY"\n')
+    path.with_name(".env").write_text("MY_KEY=from-the-file\n")
+    assert list(read_file(path, {"MY_KEY": KEY}).keys.values()) == [KEY]
+
+
+def test_a_variable_is_found_the_way_the_system_finds_it(write):
+    class Windows(dict):  # Windows ignores case, and lists every name in capitals.
+        def get(self, name, default=None):
+            return super().get(name.upper(), default)
+
+    path = write(OPENAI + 'key_env = "My_Key"\n')
+    assert list(read_file(path, Windows(MY_KEY=KEY)).keys.values()) == [KEY]
+
+
+def test_a_key_in_the_env_file_is_used_exactly_as_written(write):
+    path = write(OPENAI + 'key_env = "MY_KEY"\n')
+    path.with_name(".env").write_text("OTHER=x\nMY_KEY=a${OTHER}b=\n")
+    assert list(read_file(path, {}).keys.values()) == ["a${OTHER}b="]
+
+
+def test_nothing_from_the_env_file_is_shown(monkeypatch, tmp_path, write, capfd, caplog):
+    path = write(OPENAI + 'key_env = "MISSPELLED"\n')
+    path.with_name(".env").write_text(f"{KEY}\n'{KEY}\nMY_KEY={KEY}\n")
+    reply = ask_for_settings(monkeypatch, tmp_path, path)
+    assert reply.json()["connections"][0]["key_problem"] == "not_set"
+    assert KEY not in reply.text + "".join(capfd.readouterr()) + caplog.text
+
+
+def test_an_env_file_that_cannot_be_read_is_explained(write):
+    path = write(OPENAI + 'key_env = "MY_KEY"\n')
+    path.with_name(".env").write_bytes(b"MY_KEY=\xff\xfe\xfa")
+    with pytest.raises(FileProblem, match="Save the .env file"):
+        read_file(path, {})
 
 
 def ask_for_settings(monkeypatch, tmp_path, path):
@@ -127,9 +176,36 @@ def test_the_page_shows_the_file_but_not_the_key(monkeypatch, tmp_path, write):
     path = write(OPENAI + f'key = "{KEY}"\n')
     reply = ask_for_settings(monkeypatch, tmp_path, path)
     assert KEY not in reply.text
-    assert reply.json()["file"] == str(path)
+    assert reply.json()["file"] == "ai-settings.toml in your settings folder"
     assert reply.json()["connections"][0]["from_file"]
     assert reply.json()["connections"][0]["has_key"]
+
+
+@pytest.mark.parametrize(
+    "pasted", [KEY, "0123456789abcdef0123456789abcdef", "abcdef0123456789abcdef0123456789"]
+)
+def test_a_key_pasted_as_the_variable_name_is_never_repeated(
+    monkeypatch, tmp_path, write, capfd, pasted
+):
+    path = write(OPENAI + f'key_env = "{pasted}"\n')
+    assert pasted not in repr(read_file(path, {}))
+    reply = ask_for_settings(monkeypatch, tmp_path, path)
+    assert reply.json()["connections"][0]["key_problem"] == "looks_like_a_key"
+    assert pasted not in reply.text
+    assert pasted not in "".join(capfd.readouterr())
+
+
+@pytest.mark.parametrize("name", ["MY_KEY", "AZURE_OPENAI_API_KEY_FOR_TEAM_2", "Key1"])
+def test_ordinary_variable_names_are_not_mistaken_for_keys(write, name):
+    problems = read_file(write(OPENAI + f'key_env = "{name}"\n'), {}).key_problems
+    assert list(problems.values()) == ["not_set"]
+
+
+def test_addresses_and_folders_from_the_file_stay_out_of_the_reply(monkeypatch, tmp_path, write):
+    for text in (LOCAL, LOCAL + "oops = 1\n"):
+        reply = ask_for_settings(monkeypatch, tmp_path, write(text))
+        assert "localhost" not in reply.text
+        assert tmp_path.name not in reply.text
 
 
 def test_the_app_still_starts_when_the_file_has_a_mistake(monkeypatch, tmp_path, write):

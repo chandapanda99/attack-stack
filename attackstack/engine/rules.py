@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import random
+
 from .game import Decision, Run
+
+
+def _taste(seed: int, move_id: str) -> float:
+    """How much this run's players like a move. It differs per run, so runs take different routes."""
+    return random.Random(f"{seed}/{move_id}").uniform(0.5, 1.5)
 
 
 def choose(run: Run) -> Decision:
     """Pick among the moves that are possible now, favoring the ones that fit best."""
     options = run.options()
-    weights = [m.weight(run.world) for m in options]
+    weights = [m.weight(run.world) * _taste(run.seed, m.id) for m in options]
     # Avoid doing exactly the same thing twice in a row when there is a choice.
     previous = run.history(run.to_move)
     if previous and len(options) > 1:

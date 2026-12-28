@@ -26,12 +26,15 @@ ROLE = {
     "attacker": (
         "You play the attacker. You see only your own terminal. "
         "The defender may notice you and change the server while you work, "
-        "so something that worked before can stop working."
+        "so something that worked before can stop working. When it does, look for another way "
+        "instead of repeating it. The longer you take, the more likely you are to be thrown out."
     ),
     "defender": (
         "You play the defender, the server's administrator. You see only what your own commands "
         "have shown. Investigate before you act, and remember that blocking an attacker is not "
-        "the same as fixing the weakness they used. After a break-in, look for ways back in."
+        "the same as fixing the weakness they used. After a break-in, look for ways back in. "
+        "An attacker who goes quiet may still be there. Keep fixing every weakness they used, "
+        "and repair any damage, until nothing is left to do."
     ),
 }
 
@@ -85,8 +88,7 @@ class ExplanationReply(BaseModel):
 def turn_prompt(run: Run, side: Side) -> str:
     """Everything this side knows. The other side's turns are deliberately left out."""
     scenario = run.scenario
-    goal = scenario.attacker_goal if side == "attacker" else scenario.defender_goal
-    parts = [f"Your goal: {goal}"]
+    parts = [f"What you know from the start: {scenario.brief(side)}", f"Your goal: {scenario.goal(side)}"]
     history = run.history(side)
     if history:
         lines = []
@@ -100,6 +102,9 @@ def turn_prompt(run: Run, side: Side) -> str:
         parts.append("What your terminal has shown so far:\n" + "\n".join(lines))
     else:
         parts.append("You have not done anything yet.")
+    situation = run.situation(side)
+    if situation:
+        parts.append("Where things stand, as far as you know:\n" + "\n".join(f"* {fact}" for fact in situation))
     if run.plans[side]:
         parts.append(f"The plan you wrote last turn: {run.plans[side]}")
     options = "\n".join(f"- {m.id}: {m.title}. {m.lesson}" for m in run.options())

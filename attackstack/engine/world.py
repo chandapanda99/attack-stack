@@ -18,6 +18,28 @@ def other(side: Side) -> Side:
     return "defender" if side == "attacker" else "attacker"
 
 
+@dataclass(kw_only=True)
+class World:
+    """What the turn loop needs to know. Each scenario adds its own machines to this."""
+
+    clock: int = 0
+
+    @property
+    def asset_lost(self) -> bool:
+        """The attacker has reached their goal, and nothing can undo it."""
+        raise NotImplementedError
+
+    @property
+    def damage_left(self) -> bool:
+        """Harm that the defender can still repair, such as files to restore."""
+        return False
+
+    @property
+    def attack_seen(self) -> bool:
+        """The defender has found proof of an attack."""
+        raise NotImplementedError
+
+
 @dataclass
 class FirewallRule:
     """One ufw rule. The first rule that matches a connection wins."""
@@ -112,6 +134,8 @@ class AttackerMachine:
     addresses: list[str]
     current: int = 0
     guesses_done: int = 0
+    # How many rounds of guessing it takes to reach the right password.
+    guesses_needed: int = 2
     stolen: bool = False
 
     @property
@@ -168,15 +192,24 @@ class DefenderKnowledge:
 
 
 @dataclass
-class World:
+class SshWorld(World):
+    """One server with SSH, sudo, a firewall and a customer file."""
+
     defender: DefenderMachine
     attacker: AttackerMachine
-    clock: int = 0
     attacker_knows: AttackerKnowledge = field(default_factory=AttackerKnowledge)
     defender_knows: DefenderKnowledge = field(default_factory=DefenderKnowledge)
 
     def log(self, unit: Literal["ssh", "sudo"], text: str) -> None:
         self.defender.logs.append(LogLine(self.clock, unit, text))
+
+    @property
+    def asset_lost(self) -> bool:
+        return self.attacker.stolen
+
+    @property
+    def attack_seen(self) -> bool:
+        return self.defender_knows.attack_seen
 
     @property
     def attacker_session(self) -> Session | None:

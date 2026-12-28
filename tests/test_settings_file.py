@@ -44,6 +44,11 @@ def test_services_and_players_are_ready_at_the_start(open_store):
     assert store.keys.get(store.for_role("defender").id) == KEY
 
 
+def test_reasoning_effort_is_optional(open_store):
+    store = open_store(LOCAL + 'reasoning_effort = "high"\n' + LOCAL.replace("Local", "Other"))
+    assert [c.reasoning_effort for c in store.connections] == ["high", None]
+
+
 def test_nothing_from_the_file_is_stored(open_store, credential_store):
     store = open_store(OPENAI + f'key = "{KEY}"\n')
     store.set_roles({"attacker": None})
@@ -90,6 +95,7 @@ async def test_a_variable_that_is_not_set_is_reported(open_store):
         (OPENAI + f'key = "{KEY}"\nkey_env = "X"\n', "not both"),
         (LOCAL + LOCAL, "its own name"),
         (LOCAL.replace("ollama", "olama"), "type must be"),
+        (LOCAL + 'reasoning_effort = "hgih"\n', "reasoning_effort must be"),
         (LOCAL.replace("http://localhost:1", "localhost"), "must start with"),
         ('[players]\nattacker = "Nobody"\n' + LOCAL, "Nobody"),
         (

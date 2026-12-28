@@ -11,6 +11,30 @@ body {
   font: 400 var(--text-body) / 1.5 var(--font-text);
 }
 
+/* A faint map grid in the side margins only, so it never runs behind text */
+body:has(.page)::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(circle, var(--line) 1px, transparent 1.5px) 0 0 / 1.5rem 1.5rem;
+  mask-image: linear-gradient(90deg, #000, transparent calc(50% - 34rem) calc(50% + 34rem), #000);
+}
+
+h1,
+h2 {
+  font-family: var(--font-heading);
+  word-spacing: -0.15em;
+}
+
+.panel,
+.verdict,
+.versus,
+.terminal,
+.table-frame {
+  corner-shape: bevel;
+}
+
 h1,
 h2,
 h3,
@@ -38,7 +62,7 @@ h1 {
   font-size: var(--text-title);
   font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.03em;
   text-wrap: balance;
 }
 
@@ -58,12 +82,12 @@ h3 {
 }
 
 a {
-  color: var(--defender);
+  color: var(--accent);
   text-underline-offset: 0.15em;
 }
 
 :focus-visible {
-  outline: 3px solid var(--defender);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -113,7 +137,7 @@ select {
 }
 
 .button:hover {
-  border-color: var(--ink);
+  border-color: var(--accent);
 }
 
 .button:disabled,
@@ -123,13 +147,14 @@ select {
 }
 
 .button.main {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--surface);
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .button.main:hover {
-  background: var(--ink-soft);
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
 }
 
 .button.danger {
@@ -141,7 +166,7 @@ select {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--defender);
+  color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 0.15em;
   cursor: pointer;
@@ -208,21 +233,21 @@ select {
 }
 
 .choice label:has(:checked) {
-  background: var(--ink);
-  color: var(--surface);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
 }
 
 .choice label:first-of-type {
-  border-radius: 5px 0 0 5px;
+  border-radius: 3px 0 0 3px;
 }
 
 .choice label:last-of-type {
-  border-radius: 0 5px 5px 0;
+  border-radius: 0 3px 3px 0;
 }
 
 .choice label:has(:focus-visible) {
-  outline: 3px solid var(--defender);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -256,7 +281,7 @@ select {
   gap: var(--space-2);
   color: var(--ink);
   font-family: var(--font-brand);
-  font-size: var(--text-lead);
+  font-size: var(--text-brand);
   font-weight: 400;
   text-decoration: none;
 }
@@ -286,8 +311,8 @@ select {
   top: 0.625rem;
   left: 0.75rem;
   right: -0.75rem;
-  height: 4px;
-  background: var(--line-strong);
+  height: 3px;
+  background: repeating-linear-gradient(var(--along, 90deg), var(--line-strong) 0 6px, transparent 6px 12px);
 }
 
 .path li:last-child::before {
@@ -302,14 +327,15 @@ select {
   height: 1.5rem;
 }
 
-.path .marker circle,
-.path .marker rect {
+.path .marker .node,
+.path .marker .shield {
   fill: var(--ground);
   stroke: var(--line-strong);
   stroke-width: 2.5;
+  stroke-linejoin: round;
 }
 
-.path .marker path {
+.path .marker .sign {
   fill: none;
   stroke: var(--on-side);
   stroke-width: 2.75;
@@ -321,12 +347,12 @@ select {
   background: var(--attacker);
 }
 
-.path .reached .marker circle {
+.path .reached .marker .node {
   fill: var(--attacker);
   stroke: var(--attacker);
 }
 
-.path .fixed .marker rect {
+.path .fixed .marker .shield {
   fill: var(--defender);
   stroke: var(--defender);
 }
@@ -343,11 +369,11 @@ select {
 }
 
 .path .reached .state {
-  color: var(--attacker);
+  color: var(--attacker-text);
 }
 
 .path .fixed .state {
-  color: var(--defender);
+  color: var(--defender-text);
 }
 
 /* Start */
@@ -361,6 +387,9 @@ select {
 .start .intro {
   display: grid;
   gap: var(--space-3);
+}
+
+.start .intro p {
   max-width: 44rem;
 }
 
@@ -375,7 +404,10 @@ select {
   border-radius: var(--radius-panel);
 }
 
+/* The two sides meet on a slant, at the angle of the app's name. */
 .corner {
+  --slant: 1.25rem;
+
   display: grid;
   grid-template-rows: auto 1fr auto;
   gap: var(--space-4);
@@ -383,18 +415,24 @@ select {
 }
 
 .corner.attacker {
-  background: var(--attacker-screen);
+  margin-right: calc(2px - var(--slant));
+  padding-right: calc(var(--space-6) + 2 * var(--slant));
+  clip-path: polygon(0 0, 100% 0, calc(100% - 2 * var(--slant)) 100%, 0 100%);
+  background: var(--attacker-ground);
   color: var(--attacker-screen-ink);
 }
 
 .corner.defender {
-  background: var(--defender-screen);
+  margin-left: calc(2px - var(--slant));
+  padding-left: calc(var(--space-6) + 2 * var(--slant));
+  clip-path: polygon(calc(2 * var(--slant)) 0, 100% 0, 100% 100%, 0 100%);
+  background: var(--defender-ground);
   color: var(--defender-screen-ink);
 }
 
 .corner h2 {
   font-size: var(--text-title);
-  letter-spacing: -0.015em;
+  letter-spacing: -0.03em;
 }
 
 .corner.attacker h2 {
@@ -476,11 +514,14 @@ select {
   --screen-ink: var(--attacker-screen-ink);
   --screen-soft: var(--attacker-screen-soft);
   --screen-mark: var(--attacker-screen-mark);
+  --screen-bar: var(--attacker-ground);
+  --screen-edge: var(--attacker);
 
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  border: 1px solid var(--screen-edge);
   border-radius: var(--radius-panel);
   background: var(--screen);
   color: var(--screen-ink);
@@ -491,6 +532,8 @@ select {
   --screen-ink: var(--defender-screen-ink);
   --screen-soft: var(--defender-screen-soft);
   --screen-mark: var(--defender-screen-mark);
+  --screen-bar: var(--defender-ground);
+  --screen-edge: var(--defender);
 }
 
 .terminal header {
@@ -499,16 +542,17 @@ select {
   align-items: baseline;
   justify-content: space-between;
   gap: 0 var(--space-4);
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-1) var(--space-4);
+  background: var(--screen-bar);
 }
 
 .terminal h2 {
-  color: var(--screen-mark);
+  color: var(--screen-ink);
   font-size: var(--text-lead);
 }
 
 .terminal header p {
-  color: var(--screen-soft);
+  color: var(--screen-ink);
   font-size: var(--text-small);
 }
 
@@ -516,7 +560,7 @@ select {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-3);
   overscroll-behavior: contain;
 }
 
@@ -562,7 +606,7 @@ select {
 
 .entry pre {
   margin: 0;
-  font: 400 var(--text-small) / 1.5 var(--font-terminal);
+  font: 400 var(--text-terminal) / 1.5 var(--font-terminal);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -591,6 +635,7 @@ select {
 
 .panel {
   padding: var(--space-4);
+  border: 1px solid var(--line);
   border-radius: var(--radius-panel);
   background: var(--surface);
 }
@@ -616,11 +661,11 @@ select {
 }
 
 .explain.attacker h2 {
-  color: var(--attacker);
+  color: var(--attacker-text);
 }
 
 .explain.defender h2 {
-  color: var(--defender);
+  color: var(--defender-text);
 }
 
 .explain-body {
@@ -688,11 +733,11 @@ select {
 }
 
 .lost {
-  color: var(--attacker);
+  color: var(--attacker-text);
 }
 
 .held {
-  color: var(--defender);
+  color: var(--defender-text);
 }
 
 .detail {
@@ -708,6 +753,86 @@ select {
   gap: var(--space-2);
 }
 
+/* Playing a side */
+
+.corner .you {
+  font-size: var(--text-lead);
+  font-weight: 700;
+}
+
+.moves {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.moves h2 {
+  font-size: var(--text-lead);
+}
+
+.moves .button {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.hint {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.hint pre {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--ground);
+  font: 400 var(--text-terminal) / 1.5 var(--font-terminal);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.known ul {
+  padding-left: var(--space-4);
+  list-style: disc;
+}
+
+.command-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+  border-top: 1px solid var(--screen-edge);
+  font: 400 var(--text-terminal) / 1.5 var(--font-terminal);
+}
+
+.command-line:focus-within {
+  outline: 3px solid var(--screen-mark);
+  outline-offset: -3px;
+}
+
+.command-line .prompt {
+  flex: none;
+  color: var(--screen-mark);
+}
+
+.command-line input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 0;
+  background: none;
+  outline: none;
+}
+
+.command-line input::placeholder {
+  color: var(--screen-soft);
+  opacity: 1;
+}
+
+.entry .note,
+.entry.secret {
+  color: var(--screen-soft);
+  font-size: var(--text-small);
+}
+
 /* Results */
 
 .results {
@@ -719,6 +844,9 @@ select {
 .verdict {
   display: grid;
   gap: var(--space-3);
+  padding: var(--space-6);
+  border: 1px solid;
+  border-radius: var(--radius-panel);
 }
 
 .verdict p {
@@ -726,12 +854,22 @@ select {
   font-size: var(--text-lead);
 }
 
+.verdict.attacker {
+  border-color: var(--attacker);
+  background: var(--attacker-screen);
+}
+
 .verdict.attacker h1 {
-  color: var(--attacker);
+  color: var(--attacker-screen-mark);
+}
+
+.verdict.defender {
+  border-color: var(--defender);
+  background: var(--defender-screen);
 }
 
 .verdict.defender h1 {
-  color: var(--defender);
+  color: var(--defender-screen-mark);
 }
 
 .section {
@@ -756,6 +894,7 @@ select {
 
 .table-frame {
   overflow-x: auto;
+  border: 1px solid var(--line);
   border-radius: var(--radius-panel);
   background: var(--surface);
 }
@@ -822,11 +961,11 @@ td.number {
 }
 
 .review .who.attacker {
-  color: var(--attacker);
+  color: var(--attacker-text);
 }
 
 .review .who.defender {
-  color: var(--defender);
+  color: var(--defender-text);
 }
 
 .review .body {
@@ -841,7 +980,7 @@ td.number {
   padding: var(--space-3);
   border-radius: var(--radius-control);
   background: var(--ground);
-  font: 400 var(--text-small) / 1.5 var(--font-terminal);
+  font: 400 var(--text-terminal) / 1.5 var(--font-terminal);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -952,8 +1091,11 @@ td.number {
     grid-template-columns: 1fr;
   }
 
-  .corner {
+  .corner.attacker,
+  .corner.defender {
+    margin: 0;
     padding: var(--space-4);
+    clip-path: none;
   }
 
   .setup .field,
@@ -967,6 +1109,8 @@ td.number {
   }
 
   .path li {
+    --along: 180deg;
+
     min-height: 1.5rem;
     padding: 0 0 0 2.25rem;
   }
@@ -976,7 +1120,7 @@ td.number {
     bottom: calc(-1 * var(--space-3));
     left: 0.625rem;
     right: auto;
-    width: 4px;
+    width: 3px;
     height: auto;
   }
 
@@ -1014,6 +1158,9 @@ td.number {
   }
 
   .controls > .notice,
+  .controls > .moves,
+  .controls > .hint,
+  .controls > .hint + .button,
   .controls .speed,
   .controls .button.main.wide {
     grid-column: 1 / -1;
@@ -1047,7 +1194,7 @@ td.number {
 
 @media (prefers-reduced-motion: no-preference) {
   .path li::before,
-  .path .marker circle {
+  .path .marker .node {
     transition:
       background-color 400ms ease,
       fill 400ms ease;

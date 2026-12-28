@@ -38,6 +38,7 @@ class _Service(BaseModel):
     name: str
     type: str
     model: str
+    reasoning_effort: str | None = None
     address: str | None = None
     api_version: str | None = None
     # Hidden like the key, because people paste the key itself here by mistake.
@@ -163,6 +164,7 @@ def _connection(
             name=service.name,
             kind=service.type,  # type: ignore[arg-type]
             model=service.model,
+            reasoning_effort=service.reasoning_effort,  # type: ignore[arg-type]
             address=service.address,
             api_version=service.api_version,
         )
@@ -204,6 +206,8 @@ def _describe(problem: ValidationError) -> str:
             return f"{name} is missing."
         case "extra_forbidden":
             return f"{name} is not a setting. Check the spelling."
+        case "literal_error" if name == "reasoning_effort":
+            return f"{name} must be minimal, low, medium, high, xhigh or max."
         case "literal_error":
             return f"{name} must be openai, azure, claude, ollama or compatible."
         case _:

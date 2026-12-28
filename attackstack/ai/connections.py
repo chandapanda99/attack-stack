@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .settings_file import FileSettings
 
 Kind = Literal["openai", "azure", "claude", "ollama", "compatible"]
+Effort = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 Role = Literal["attacker", "defender", "explainer"]
 ROLES: tuple[Role, ...] = ("attacker", "defender", "explainer")
 
@@ -35,6 +36,8 @@ class ConnectionInput(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     address: str | None = None
     api_version: str | None = None
+    # None leaves it to the model.
+    reasoning_effort: Effort | None = None
 
     @field_validator("name", "model", "address", "api_version", mode="before")
     @classmethod

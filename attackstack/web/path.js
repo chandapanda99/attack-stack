@@ -7,7 +7,7 @@ export function path(stages, state) {
     { class: "path", vars: { "--stages": stages.length } },
     stages.map((stage, index) => {
       const weakness = state?.vulnerabilities.find((v) => v.stage === stage.id);
-      const reached = state != null && index <= state.stage_index;
+      const reached = Boolean(state?.stages_reached.includes(stage.id));
       const fixed = Boolean(weakness?.fixed);
       const passed = state != null && index < state.stage_index;
       return h(
@@ -27,16 +27,16 @@ function describe(weakness, reached, fixed) {
   return `${weakness.name}, used`;
 }
 
-/** A filled circle means the attacker got here. A square with a tick means it is fixed. */
+/** A filled hexagon means the attacker got here. A shield with a tick means it is fixed. */
 function marker(reached, fixed) {
   const shape = fixed
     ? [
-        svg("rect", { x: 2, y: 2, width: 20, height: 20, rx: 4 }),
-        svg("path", { d: "M7 12.5l3.5 3.5L17 9" }),
+        svg("path", { class: "shield", d: "M12 1.5l9 3.5v7c0 5.25-3.75 8.75-9 10.5C6.75 20.75 3 17.25 3 12V5z" }),
+        svg("path", { class: "sign", d: "M7.5 12l3.25 3.25L16.5 9" }),
       ]
     : [
-        svg("circle", { cx: 12, cy: 12, r: 10 }),
-        ...(reached ? [svg("path", { d: "M10 8l4 4-4 4" })] : []),
+        svg("path", { class: "node", d: "M12 1.75l8.9 5.125v10.25L12 22.25l-8.9-5.125V6.875z" }),
+        ...(reached ? [svg("path", { class: "sign", d: "M10 8l4 4-4 4" })] : []),
       ];
   return svg("svg", { class: "marker", viewBox: "0 0 24 24", "aria-hidden": "true" }, ...shape);
 }

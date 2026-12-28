@@ -9,7 +9,11 @@ SSH = SCENARIOS["ssh-password-guessing"]
 
 
 def start(seed: int = 1) -> Run:
-    return Run(SSH, seed)
+    """A run where the password takes two rounds to guess and the attacker has two spare addresses."""
+    run = Run(SSH, seed)
+    run.world.attacker.addresses = ["192.0.2.10", "192.0.2.44", "192.0.2.91"]
+    run.world.attacker.guesses_needed = 2
+    return run
 
 
 def play(run: Run, *moves: str):

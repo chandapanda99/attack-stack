@@ -1,76 +1,94 @@
 /* Every shared value lives here. Other files only use these names. */
 
 @font-face {
-  font-family: "Atkinson Next";
-  src: url("fonts/atkinson-next.woff2") format("woff2");
-  font-weight: 200 800;
-  font-display: swap;
+    font-family: "Atkinson Next";
+    src: url("fonts/atkinson-next.woff2") format("woff2");
+    font-weight: 200 800;
+    font-display: swap;
 }
 
 /* Atkinson Hyperlegible keeps look-alikes such as 0 and O, or l and 1, apart.
    That matters when people read commands. */
 @font-face {
-  font-family: "Atkinson Mono";
-  src: url("fonts/atkinson-mono.woff2") format("woff2");
-  font-weight: 200 800;
-  font-display: swap;
+    font-family: "Atkinson Mono";
+    src: url("fonts/atkinson-mono.woff2") format("woff2");
+    font-weight: 200 800;
+    font-display: swap;
 }
 
 /* Only for the app's name. It has one weight, and small letters look like capitals. */
 @font-face {
-  font-family: "Glitch Goblin";
-  src: url("fonts/GlitchGoblin-2O87v.ttf") format("truetype");
-  font-weight: 400;
-  font-display: swap;
+    font-family: "Glitch Goblin";
+    src: url("fonts/GlitchGoblin-2O87v.ttf") format("truetype");
+    font-weight: 400;
+    font-display: swap;
 }
 
 :root {
-  color-scheme: dark;
+    color-scheme: dark;
 
-  --font-text: "Atkinson Next", "Segoe UI", system-ui, sans-serif;
-  --font-terminal: Consolas, "Atkinson Mono", ui-monospace, monospace;
-  --font-brand: "Glitch Goblin", var(--font-text);
+    --font-text: "Atkinson Next", "Segoe UI", system-ui, sans-serif;
+    --font-heading: "Atkinson Mono", Consolas, ui-monospace, monospace;
+    --font-terminal: Consolas, "Atkinson Mono", ui-monospace, monospace;
+    --font-brand: "Glitch Goblin", var(--font-text);
 
-  --text-small: 0.75rem;
-  --text-body: 1rem;
-  --text-lead: 1.175rem;
-  --text-heading: 1.25rem;
-  --text-title: 2.5rem;
+    --text-small: 0.8125rem;
+    --text-terminal: 0.875rem;
+    --text-body: 1rem;
+    --text-lead: 1.175rem;
+    --text-heading: 1.25rem;
+    --text-brand: 1.5rem;
+    --text-title: 2.25rem;
 
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-6: 1.5rem;
-  --space-8: 2rem;
-  --space-12: 3rem;
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-12: 3rem;
 
-  --radius-control: 6px;
-  --radius-panel: 10px;
+    /* Panels have two cut corners. Browsers without `corner-shape` round them instead. */
+    --radius-control: 4px;
+    --radius-panel: 2px 14px;
 
-  --ground: #051428;
-  --surface: #0a1e3c;
-  --ink: #e9eef3;
-  --ink-soft: #b1bfcc;
-  --line: #3d4b59;
-  --line-strong: #8496a8;
-  --problem: #ffa3ae;
-  --problem-ground: #45242b;
+    --ground: #010a14;
+    --surface: #031428;
+    --ink: #e9eef3;
+    --ink-soft: #adbfd6;
+    --line: #284468;
+    --line-strong: #7590b4;
+    --problem: #ffc24d;
+    --problem-ground: #3a2a0c;
 
-  /* The two sides. Orange and blue stay apart for color-blind readers. */
-  --attacker: #ff1932;
-  --attacker-ground: #640a0f;
-  --defender: #64aafa;
-  --defender-ground: #0f374b;
-  --on-side: #16202b;
+    /* The app's own controls. Violet is red and blue together, so it takes neither side. */
+    --accent: #c3a6ff;
+    --accent-strong: #dccbff;
+    --on-accent: #1a0f38;
 
-  /* The terminals */
-  --attacker-screen: #2f1c12;
-  --attacker-screen-ink: #f7ebe3;
-  --attacker-screen-soft: #dcb9a2;
-  --attacker-screen-mark: #ffa56b;
-  --defender-screen: #13263a;
-  --defender-screen-ink: #e6f0fa;
-  --defender-screen-soft: #a5c3df;
-  --defender-screen-mark: #7fc0fb;
+    /* The red and blue teams. The plain colors are for shapes and lines, and the text ones are light enough to read. */
+    --attacker: #ff1932;
+    --attacker-text: #ff7683;
+    --attacker-ground: #640a0f;
+    --defender: #64aafa;
+    --defender-text: #7db8fb;
+    --defender-ground: #0f374b;
+    --on-side: #051428;
+
+    /* The terminals */
+    --attacker-screen: #23080f;
+    --attacker-screen-ink: #fbeaec;
+    --attacker-screen-soft: #e3adb3;
+    --attacker-screen-mark: #ff8a95;
+    --defender-screen: #06233a;
+    --defender-screen-ink: #e6f0fa;
+    --defender-screen-soft: #a5c3df;
+    --defender-screen-mark: #7fc0fb;
+}
+
+/* On phones, smaller commands keep the columns of their output in line. */
+@media (max-width: 44rem) {
+    :root {
+        --text-terminal: 0.75rem;
+    }
 }

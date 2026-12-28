@@ -92,14 +92,18 @@ async def test_explanations_fall_back_to_the_prepared_text(store, local_ai):
     assert "sk-secret" not in reply.fallback
 
 
-async def test_a_whole_run_can_be_played_by_two_agents(store, local_ai):
+@pytest.mark.parametrize("scenario", SCENARIOS.values(), ids=SCENARIOS)
+async def test_two_agents_can_play_every_attack(store, local_ai, scenario):
     def reply(messages, info):
         prompt = str(messages[0].parts[-1].content)
+        side = "attacker" if scenario.attacker_goal in prompt else "defender"
+        assert scenario.goal(side) in prompt and scenario.brief(side) in prompt
+        assert not any(f"- {m.id}:" in prompt for m in scenario.moves if m.decoy or m.side != side)
         moves = [line[2:].split(":")[0] for line in prompt.splitlines() if line.startswith("- ")]
         return ModelResponse([ToolCallPart(info.output_tools[0].name, pick(moves[-1]))])
 
     players = Players(store, AIClient(lambda connection, key: FunctionModel(reply)))
-    run = Run(SSH, 1)
+    run = Run(scenario, 1)
     while run.outcome is None:
         turn = run.play(await players.choose(run))
         assert turn.decision.chosen_by == "Test AI"
@@ -184,6 +188,20 @@ async def test_a_compatible_service_is_called_over_the_network(store, service):
     path, authorization, body = FakeService.requests[0]
     assert (path, authorization) == ("/v1/chat/completions", "Bearer local-key")
     assert body["model"] == "tiny"
+
+
+@pytest.mark.parametrize("effort", [None, "low", "high"])
+@pytest.mark.parametrize(
+    ("kind", "model"), [("compatible", "tiny"), ("azure", "my-deployment"), ("ollama", "gpt-oss")]
+)
+async def test_reasoning_effort_reaches_the_service(store, service, kind, model, effort):
+    data = ConnectionInput(
+        name="Local", kind=kind, model=model, address=service, reasoning_effort=effort
+    )
+    store.add(data, "local-key")
+    decision = await Players(store).choose(Run(SSH, 1))
+    assert decision.fallback is None
+    assert FakeService.requests[0][2].get("reasoning_effort") == effort
 
 
 @pytest.mark.parametrize(("status", "words"), [(401, "key"), (404, "model name")])

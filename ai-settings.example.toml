@@ -10,14 +10,15 @@ defender = "OpenAI"
 explanations = "rules"
 
 # One [[service]] block for each AI service. Remove the # to use one of the others.
-#
-# key_env is the name of a variable that holds the key, not the key itself. Set the variable in a
-# .env file next to this one, with a line such as OPENAI_API_KEY=your-key, or in Windows itself.
+# key_env is the name of an environment variable that holds the key, not the key itself.
 # You can write key = "..." instead, but then the key sits in this file as plain text.
+# reasoning_effort is optional: minimal, low, medium, high, xhigh or max. Leave it out to use the model's own default.
+# Higher effort is slower and costs more, and not every model supports it.
 [[service]]
 name = "OpenAI"
 type = "openai"
 model = "your-model-name"
+reasoning_effort = "medium"
 key_env = "OPENAI_API_KEY"
 
 # [[service]]

@@ -67,3 +67,59 @@ def test_other_websites_cannot_use_the_app(client, store):
         assert outsider.get("/api/settings").status_code == 403
         assert outsider.post("/api/connections", json=CONNECTION).status_code == 403
         assert outsider.get("/").status_code == 200
+
+
+def start(client, **changes):
+    body = {"scenario": "ransomware", "seed": 3, "mode": "choice", "side": "defender"} | changes
+    reply = client.post("/api/runs", json=body)
+    assert reply.status_code == 201, reply.text
+    return f"/api/runs/{reply.json()['id']}", reply.json()["state"]
+
+
+@pytest.mark.parametrize("side", ["attacker", "defender"])
+def test_multiple_choice_from_start_to_results(client, side):
+    run, state = start(client, side=side)
+    mine = 0
+    while state["outcome"] is None:
+        body = {}
+        if state["to_move"] == side:
+            assert 3 <= len(state["choices"]) <= 5
+            assert client.post(f"{run}/turn", json={"move": "no-such-move"}).status_code == 409
+            body, mine = {"move": state["choices"][0]["id"]}, mine + 1
+        step = client.post(f"{run}/turn", json=body).json()
+        state = step["state"]
+        if step["turn"]["side"] != side and state["outcome"] is None:
+            assert step["turn"] == {"number": step["turn"]["number"], "side": step["turn"]["side"], "clock": state["clock"], "hidden": True}
+            assert client.post(f"{run}/turns/{step['turn']['number']}/explanation").status_code == 409
+    assert len(step["results"]["review"]) == mine
+    assert all("title" in turn for turn in step["turns"]), "every move is shown once the run is over"
+
+
+def test_the_path_shows_the_defender_only_what_they_found(client):
+    run, _ = start(client)
+    state = client.post(f"{run}/turn").json()["state"]
+    assert state["stages_reached"] == [] and state["stage_index"] == -1
+    assert "attacker_done" not in state
+    assert not any(v["exploited"] for v in state["vulnerabilities"])
+    shown, _ = start(client, show_opponent=True)
+    step = client.post(f"{shown}/turn").json()
+    assert step["turn"]["commands"] and step["state"]["stages_reached"] == ["login"]
+
+
+def test_manual_play_and_hints(client):
+    run, _ = start(client, mode="manual")
+    assert client.post(f"{run}/turn", json={"command": "ls"}).status_code == 409
+    assert client.post(f"{run}/hint").status_code == 409
+    client.post(f"{run}/turn")
+    reply = client.post(f"{run}/turn", json={"command": "frobnicate"}).json()
+    assert reply["turn"] is None and "command not found" in reply["reply"]["output"]
+    assert reply["state"]["to_move"] == "defender"
+    assert client.post(f"{run}/hint").json()["command"] is None
+    command = client.post(f"{run}/hint").json()["command"]
+    step = client.post(f"{run}/turn", json={"command": command}).json()
+    assert step["turn"]["number"] == 2 and step["turn"]["chosen_by"] == "You"
+
+
+def test_playing_needs_a_side(client):
+    reply = client.post("/api/runs", json={"scenario": "ransomware", "mode": "manual"})
+    assert (reply.status_code, reply.json()["detail"]) == (422, "Choose a side to play.")

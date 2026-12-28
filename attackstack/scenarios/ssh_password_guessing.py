@@ -23,8 +23,10 @@ from ..engine.world import (
     DefenderMachine,
     FirewallRule,
     Session,
-    World,
+    Side,
+    SshWorld,
 )
+from .common import decoy, join, pick_addresses, stamp
 
 TARGET = "198.51.100.20"
 OFFICE = "203.0.113.0/24"
@@ -46,24 +48,24 @@ LOCAL_DATA = Technique("T1005", "Data from Local System", "Collection")
 # Facts about the true state
 
 
-def _account(w: World) -> Account:
+def _account(w: SshWorld) -> Account:
     return w.defender.accounts[USER]
 
 
-def _password_works(w: World) -> bool:
+def _password_works(w: SshWorld) -> bool:
     return w.defender.password_logins and not _account(w).locked
 
 
-def _some_address_gets_in(w: World) -> bool:
+def _some_address_gets_in(w: SshWorld) -> bool:
     remaining = [w.attacker.address, *w.attacker.spare_addresses]
     return any(w.defender.reachable(a) for a in remaining)
 
 
-def _backdoor_works(w: World) -> bool:
+def _backdoor_works(w: SshWorld) -> bool:
     return w.defender.root_key_logins and KEY_LABEL in w.defender.root_keys
 
 
-def attacker_has_way_in(w: World) -> bool:
+def attacker_has_way_in(w: SshWorld) -> bool:
     if w.attacker_session:
         return True
     if not _some_address_gets_in(w):
@@ -79,7 +81,7 @@ def _port(rng: random.Random) -> int:
     return rng.randrange(40000, 60000)
 
 
-def _blocked(w: World, tool: str) -> str | None:
+def _blocked(w: SshWorld, tool: str) -> str | None:
     """The error an SSH-based tool prints when it cannot connect, or None."""
     address = w.attacker.address
     if w.defender.reachable(address):
@@ -91,7 +93,7 @@ def _blocked(w: World, tool: str) -> str | None:
     return f"ssh: connect to host {TARGET} port 22: {why}"
 
 
-def _scan(w: World, rng: random.Random) -> Result:
+def _scan(w: SshWorld, rng: random.Random) -> Result:
     lines = [f"Nmap scan report for {TARGET}", "PORT   STATE    SERVICE VERSION"]
     for port in (22, 80):
         service, version = w.defender.services[port]
@@ -110,7 +112,7 @@ def _scan(w: World, rng: random.Random) -> Result:
     return Result(found, [Command(f"nmap -sV -p 22,80 {TARGET}", "\n".join(lines))], summary)
 
 
-def _guess(w: World, rng: random.Random) -> Result:
+def _guess(w: SshWorld, rng: random.Random) -> Result:
     resuming = w.attacker.guesses_done > 0
     text = "hydra -R" if resuming else f"hydra -l {USER} -P wordlist.txt -t 4 ssh://{TARGET}"
     if error := _blocked(w, "hydra"):
@@ -131,7 +133,7 @@ def _guess(w: World, rng: random.Random) -> Result:
         w.attacker_knows.passwords_refused = True
         out = "[STATUS] attack finished\n0 of 1 target completed, 0 valid password found"
         return Result(False, [Command(text, out)], "No password in the word list worked.")
-    if w.attacker.guesses_done == 1:
+    if w.attacker.guesses_done < w.attacker.guesses_needed:
         out = f"[DATA] attacking ssh://{TARGET}:22/\n[STATUS] 74.00 tries/min, still guessing"
         return Result(True, [Command(text, out)], "Guessing has started. No password found yet.")
     w.attacker_knows.password = account.password
@@ -144,7 +146,7 @@ def _guess(w: World, rng: random.Random) -> Result:
     )
 
 
-def _login(w: World, rng: random.Random) -> Result:
+def _login(w: SshWorld, rng: random.Random) -> Result:
     text = f"ssh {USER}@{TARGET}"
     if error := _blocked(w, "ssh"):
         return Result(False, [Command(text, error)], "The server no longer answers this address.")
@@ -167,13 +169,13 @@ def _login(w: World, rng: random.Random) -> Result:
     return Result(True, [Command(text, out)], f"The attacker is logged in as {USER}.")
 
 
-def _open_session(w: World, login: str) -> None:
+def _open_session(w: SshWorld, login: str) -> None:
     used = {s.terminal for s in w.defender.sessions}
     terminal = next(f"pts/{n}" for n in range(1, 50) if f"pts/{n}" not in used)
     w.defender.sessions.append(Session(login, w.attacker.address, terminal, login))
 
 
-def _look_for_sudo(w: World, rng: random.Random) -> Result:
+def _look_for_sudo(w: SshWorld, rng: random.Random) -> Result:
     programs = _account(w).sudo_without_password
     prompt = f"{USER}@web01:~$"
     if not programs:
@@ -192,7 +194,7 @@ def _look_for_sudo(w: World, rng: random.Random) -> Result:
     )
 
 
-def _escalate(w: World, rng: random.Random) -> Result:
+def _escalate(w: SshWorld, rng: random.Random) -> Result:
     text = r"sudo -n find . -exec /bin/sh \; -quit"
     prompt = f"{USER}@web01:~$"
     session = w.attacker_session
@@ -213,7 +215,7 @@ def _escalate(w: World, rng: random.Random) -> Result:
     )
 
 
-def _plant_key(w: World, rng: random.Random) -> Result:
+def _plant_key(w: SshWorld, rng: random.Random) -> Result:
     w.defender.root_keys.append(KEY_LABEL)
     w.attacker_knows.backdoor_planted = True
     text = f'echo "{FAKE_KEY}" >> /root/.ssh/authorized_keys'
@@ -224,7 +226,7 @@ def _plant_key(w: World, rng: random.Random) -> Result:
     )
 
 
-def _use_backdoor(w: World, rng: random.Random) -> Result:
+def _use_backdoor(w: SshWorld, rng: random.Random) -> Result:
     text = f"ssh -i backdoor root@{TARGET}"
     if error := _blocked(w, "ssh"):
         return Result(False, [Command(text, error)], "The server no longer answers this address.")
@@ -242,7 +244,7 @@ def _use_backdoor(w: World, rng: random.Random) -> Result:
     return Result(True, [Command(text, out)], "The attacker is back in, this time as root.")
 
 
-def _steal(w: World, rng: random.Random) -> Result:
+def _steal(w: SshWorld, rng: random.Random) -> Result:
     text = f"scp -i backdoor root@{TARGET}:{SECRET} ."
     if error := _blocked(w, "ssh"):
         return Result(False, [Command(text, error)], "The copy was blocked before it started.")
@@ -258,7 +260,7 @@ def _steal(w: World, rng: random.Random) -> Result:
     return _copy_file(w, [], text)
 
 
-def _steal_with_password(w: World, rng: random.Random) -> Result:
+def _steal_with_password(w: SshWorld, rng: random.Random) -> Result:
     """Copy the file through the deploy account, when no backdoor is available."""
     stage = Command(f"install -m 644 {SECRET} /tmp/c.sql", "", "#")
     text = f"scp {USER}@{TARGET}:/tmp/c.sql ."
@@ -285,7 +287,7 @@ def _steal_with_password(w: World, rng: random.Random) -> Result:
     return _copy_file(w, [stage], text)
 
 
-def _copy_file(w: World, before: list[Command], text: str) -> Result:
+def _copy_file(w: SshWorld, before: list[Command], text: str) -> Result:
     if w.defender.secret_encrypted:
         w.attacker_knows.file_unreadable = True
         out = f"scp: {SECRET}: No such file or directory"
@@ -301,7 +303,7 @@ def _copy_file(w: World, before: list[Command], text: str) -> Result:
     )
 
 
-def _change_address(w: World, rng: random.Random) -> Result:
+def _change_address(w: SshWorld, rng: random.Random) -> Result:
     w.attacker.current += 1
     link = f"exit-{w.attacker.current}"
     out = f"[#] ip link add {link} type wireguard\n[#] ip link set mtu 1420 up dev {link}"
@@ -315,22 +317,22 @@ def _change_address(w: World, rng: random.Random) -> Result:
     )
 
 
-def _can_try_passwords(w: World) -> bool:
+def _can_try_passwords(w: SshWorld) -> bool:
     k = w.attacker_knows
     return k.ssh_found and not k.passwords_refused and w.attacker.address not in k.unreachable
 
 
-def _can_try_backdoor(w: World) -> bool:
+def _can_try_backdoor(w: SshWorld) -> bool:
     k = w.attacker_knows
     return k.backdoor_planted and not k.backdoor_refused and w.attacker.address not in k.unreachable
 
 
-def _is_root(w: World) -> bool:
+def _is_root(w: SshWorld) -> bool:
     s = w.attacker_session
     return s is not None and s.acting_as == "root"
 
 
-def _can_change_address(w: World) -> bool:
+def _can_change_address(w: SshWorld) -> bool:
     k = w.attacker_knows
     has_reason = not k.passwords_refused or (k.backdoor_planted and not k.backdoor_refused)
     return w.attacker.address in k.unreachable and bool(w.attacker.spare_addresses) and has_reason
@@ -339,6 +341,7 @@ def _can_change_address(w: World) -> bool:
 ATTACKER_MOVES = (
     Move(
         id="scan",
+        typed=(f"nmap {TARGET}",),
         side="attacker",
         title="Scan for open services",
         seconds=8,
@@ -361,6 +364,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="guess_password",
+        typed=(f"hydra {USER} *{TARGET}*", "hydra -R", f"medusa {USER} {TARGET}", f"ncrack {USER} *{TARGET}*"),
         side="attacker",
         title="Guess the password",
         seconds=45,
@@ -384,6 +388,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="log_in",
+        typed=(f"ssh {USER}@{TARGET}", f"ssh -l {USER} {TARGET}"),
         side="attacker",
         title="Log in with the stolen password",
         seconds=6,
@@ -407,6 +412,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="look_for_sudo",
+        typed=("sudo -l|-nl|-ln|--list",),
         side="attacker",
         title="Look for administrator shortcuts",
         seconds=5,
@@ -429,6 +435,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="become_root",
+        typed=("find -exec|-execdir *sh",),
         side="attacker",
         title="Become administrator",
         seconds=7,
@@ -453,6 +460,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="plant_key",
+        typed=("echo|printf|cat|tee *root/.ssh/authorized_keys",),
         side="attacker",
         title="Plant a backdoor key",
         seconds=6,
@@ -472,6 +480,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="use_backdoor",
+        typed=(f"ssh -i root@{TARGET}",),
         side="attacker",
         title="Return through the backdoor",
         seconds=6,
@@ -489,6 +498,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="steal_with_key",
+        typed=(f"scp|rsync|sftp *root@{TARGET}:*customers*",),
         side="attacker",
         title="Copy the customer file",
         seconds=9,
@@ -508,6 +518,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="steal_with_password",
+        typed=(f"scp|rsync|sftp *{USER}@{TARGET}:*", "install|cp *customers.sql"),
         side="attacker",
         title="Copy the file through the deploy account",
         seconds=14,
@@ -522,7 +533,7 @@ ATTACKER_MOVES = (
             and not w.attacker_knows.file_unreadable
         ),
         run=_steal_with_password,
-        weight=lambda w: 3,
+        weight=lambda w: 5,
         why="I am root now. I can put the file where the deploy account can fetch it.",
         next_step="Leave with the file.",
         lesson=(
@@ -533,6 +544,7 @@ ATTACKER_MOVES = (
     ),
     Move(
         id="change_address",
+        typed=("wg-quick up",),
         side="attacker",
         title="Come back from another address",
         seconds=12,
@@ -560,7 +572,7 @@ def _cmd(text: str, output: str = "") -> Command:
     return Command(text, output, ADMIN)
 
 
-def _read_ssh_log(w: World, rng: random.Random) -> Result:
+def _read_ssh_log(w: SshWorld, rng: random.Random) -> Result:
     k = w.defender_knows
     lines = [entry for entry in w.defender.logs if entry.unit == "ssh"]
     new = lines[k.logs_read_to :]
@@ -578,34 +590,26 @@ def _read_ssh_log(w: World, rng: random.Random) -> Result:
     k.failed_logins_from |= failed
     k.accepted_logins_from |= accepted
     if accepted:
-        summary = f"Someone logged in from {_join(accepted)}, an address nobody here uses."
+        summary = f"Someone logged in from {join(accepted)}, an address nobody here uses."
     elif failed:
-        summary = f"Repeated failed logins for {USER} from {_join(failed)}. This is an attack."
+        summary = f"Repeated failed logins for {USER} from {join(failed)}. This is an attack."
     elif new:
         summary = "One stranger connected and left. Suspicious, but not proof of an attack."
     else:
         summary = "Nothing new in the login log."
-    text = "\n".join(f"{_stamp(e.clock)} web01 sshd: {e.text}" for e in new[-8:])
+    text = "\n".join(f"{stamp(e.clock)} web01 sshd: {e.text}" for e in new[-8:])
     return Result(
         bool(new), [_cmd("sudo journalctl -u ssh -n 20", text or "-- No new entries --")], summary
     )
 
 
-def _stamp(clock: int) -> str:
-    return f"14:{clock // 60:02d}:{clock % 60:02d}"
-
-
-def _join(items: set[str]) -> str:
-    return " and ".join(sorted(items))
-
-
-def _list_sessions(w: World, rng: random.Random) -> Result:
+def _list_sessions(w: SshWorld, rng: random.Random) -> Result:
     rows = ["admin    pts/0   (203.0.113.8)"]
     rows += [f"{s.login:<8} {s.terminal}   ({s.source})" for s in w.defender.sessions]
     w.defender_knows.sessions = {s.login for s in w.defender.sessions}
     w.defender_knows.accepted_logins_from |= {s.source for s in w.defender.sessions}
     found = bool(w.defender.sessions)
-    names = _join({s.login for s in w.defender.sessions})
+    names = join({s.login for s in w.defender.sessions})
     summary = (
         f"An unknown visitor has an open session as {names}."
         if found
@@ -614,14 +618,14 @@ def _list_sessions(w: World, rng: random.Random) -> Result:
     return Result(found, [_cmd("who", "\n".join(rows))], summary)
 
 
-def _read_sudo_log(w: World, rng: random.Random) -> Result:
+def _read_sudo_log(w: SshWorld, rng: random.Random) -> Result:
     k = w.defender_knows
     lines = [entry for entry in w.defender.logs if entry.unit == "sudo"]
     new = lines[k.sudo_logs_read_to :]
     k.sudo_logs_read_to = len(lines)
     if new:
         k.root_shell_seen = True
-    text = "\n".join(f"{_stamp(e.clock)} web01 sudo: {e.text}" for e in new)
+    text = "\n".join(f"{stamp(e.clock)} web01 sudo: {e.text}" for e in new)
     summary = (
         f"{USER} used find to open a root shell. The attacker has full control."
         if new
@@ -634,7 +638,7 @@ def _read_sudo_log(w: World, rng: random.Random) -> Result:
     )
 
 
-def _check_keys(w: World, rng: random.Random) -> Result:
+def _check_keys(w: SshWorld, rng: random.Random) -> Result:
     found = KEY_LABEL in w.defender.root_keys
     w.defender_knows.backdoor_seen = w.defender_knows.backdoor_seen or found
     summary = (
@@ -649,24 +653,30 @@ def _check_keys(w: World, rng: random.Random) -> Result:
     )
 
 
-def _unblocked(w: World) -> list[str]:
+def _unblocked(w: SshWorld) -> list[str]:
     k = w.defender_knows
     return sorted(k.hostile_addresses - k.blocked)
 
 
-def _ban(w: World, rng: random.Random) -> Result:
+def _check_address(w: SshWorld, text: str) -> str | None:
+    if any(address in text for address in _unblocked(w)):
+        return None
+    return "Name an address that you have seen attacking and not blocked yet."
+
+
+def _ban(w: SshWorld, rng: random.Random) -> Result:
     addresses = _unblocked(w)
     w.defender.banned.update(addresses)
     w.defender_knows.blocked.update(addresses)
     cut = sum(w.defender.end_sessions(source=a) for a in addresses)
-    summary = f"{_join(set(addresses))} can no longer reach SSH."
+    summary = f"{join(set(addresses))} can no longer reach SSH."
     if cut:
         summary += " Its open session stopped responding too."
     text = f"sudo fail2ban-client set sshd banip {' '.join(addresses)}"
     return Result(True, [_cmd(text, str(len(addresses)))], summary)
 
 
-def _firewall_block(w: World, rng: random.Random) -> Result:
+def _firewall_block(w: SshWorld, rng: random.Random) -> Result:
     addresses = _unblocked(w)
     for address in addresses:
         w.defender.firewall.insert(0, FirewallRule("deny", address))
@@ -674,11 +684,11 @@ def _firewall_block(w: World, rng: random.Random) -> Result:
     return Result(
         True,
         [_cmd(f"sudo ufw prepend deny from {a}", "Rule inserted") for a in addresses],
-        f"New connections from {_join(set(addresses))} are dropped. Open sessions stay open.",
+        f"New connections from {join(set(addresses))} are dropped. Open sessions stay open.",
     )
 
 
-def _keys_only(w: World, rng: random.Random) -> Result:
+def _keys_only(w: SshWorld, rng: random.Random) -> Result:
     w.defender.password_logins = False
     return Result(
         True,
@@ -693,7 +703,7 @@ def _keys_only(w: World, rng: random.Random) -> Result:
     )
 
 
-def _office_only(w: World, rng: random.Random) -> Result:
+def _office_only(w: SshWorld, rng: random.Random) -> Result:
     w.defender.firewall = [
         r
         for r in w.defender.firewall
@@ -710,7 +720,7 @@ def _office_only(w: World, rng: random.Random) -> Result:
     )
 
 
-def _lock_account(w: World, rng: random.Random) -> Result:
+def _lock_account(w: SshWorld, rng: random.Random) -> Result:
     _account(w).locked = True
     closed = w.defender.end_sessions(login=USER)
     w.defender_knows.sessions.discard(USER)
@@ -726,7 +736,7 @@ def _lock_account(w: World, rng: random.Random) -> Result:
     )
 
 
-def _remove_sudo_rule(w: World, rng: random.Random) -> Result:
+def _remove_sudo_rule(w: SshWorld, rng: random.Random) -> Result:
     _account(w).sudo_without_password.clear()
     closed = w.defender.end_sessions(login=USER)
     w.defender_knows.sessions.discard(USER)
@@ -743,7 +753,7 @@ def _remove_sudo_rule(w: World, rng: random.Random) -> Result:
     )
 
 
-def _remove_key(w: World, rng: random.Random) -> Result:
+def _remove_key(w: SshWorld, rng: random.Random) -> Result:
     w.defender.root_keys.remove(KEY_LABEL)
     closed = w.defender.end_sessions(login="root")
     w.defender_knows.sessions.discard("root")
@@ -760,7 +770,7 @@ def _remove_key(w: World, rng: random.Random) -> Result:
     )
 
 
-def _no_root_login(w: World, rng: random.Random) -> Result:
+def _no_root_login(w: SshWorld, rng: random.Random) -> Result:
     w.defender.root_key_logins = False
     return Result(
         True,
@@ -772,7 +782,7 @@ def _no_root_login(w: World, rng: random.Random) -> Result:
     )
 
 
-def _encrypt_backup(w: World, rng: random.Random) -> Result:
+def _encrypt_backup(w: SshWorld, rng: random.Random) -> Result:
     w.defender.secret_encrypted = True
     return Result(
         True,
@@ -787,12 +797,19 @@ def _encrypt_backup(w: World, rng: random.Random) -> Result:
 DEFENDER_MOVES = (
     Move(
         id="read_ssh_log",
+        typed=(
+            "journalctl -u ssh|sshd|ssh.service",
+            "journalctl -ussh|-usshd|_COMM=sshd",
+            "cat|less|more|tail|head|grep *auth.log",
+            "lastb",
+            "last",
+        ),
         side="defender",
         title="Read the login log",
         seconds=10,
         available=lambda w: True,
         run=_read_ssh_log,
-        weight=lambda w: 5 if not w.defender_knows.attack_seen else 3,
+        weight=lambda w: 5 if not w.defender_knows.attack_seen else 4,
         why="The login log shows who has been trying to get in.",
         next_step="Block or lock out anyone who should not be there.",
         lesson=(
@@ -803,6 +820,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="list_sessions",
+        typed=("who", "w", "loginctl list-sessions", "loginctl"),
         side="defender",
         title="See who is logged in",
         seconds=5,
@@ -818,6 +836,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="read_sudo_log",
+        typed=("journalctl _COMM=sudo", "journalctl -t sudo", "journalctl *bin/sudo", "grep *sudo* *auth.log"),
         side="defender",
         title="Check administrator activity",
         seconds=8,
@@ -834,6 +853,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="check_root_keys",
+        typed=("cat|less|more|tail|head|grep|ls *root/.ssh*",),
         side="defender",
         title="Look for planted keys",
         seconds=6,
@@ -852,6 +872,8 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="ban_address",
+        check_typed=_check_address,
+        typed=("fail2ban-client banip",),
         side="defender",
         title="Ban the attacking address",
         seconds=4,
@@ -868,6 +890,8 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="firewall_block",
+        check_typed=_check_address,
+        typed=("ufw deny|reject|drop from", "iptables|nft DROP|REJECT|drop|reject"),
         side="defender",
         title="Block the address at the firewall",
         seconds=4,
@@ -884,13 +908,14 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="keys_only",
+        typed=("echo|printf|sed|tee ~*passwordauthentication*no* *ssh*",),
         side="defender",
         title="Turn off password logins",
         seconds=12,
         vulnerabilities=("weak_password", "password_only"),
         available=lambda w: w.defender_knows.attack_seen and w.defender.password_logins,
         run=_keys_only,
-        weight=lambda w: 2.5 if w.defender_knows.accepted_logins_from else 0.6,
+        weight=lambda w: 1.2 if w.defender_knows.accepted_logins_from else 0.6,
         why="Without password logins there is nothing left to guess.",
         next_step="Check whether anyone got in before this change.",
         lesson=(
@@ -901,6 +926,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="office_only",
+        typed=(f"ufw allow {OFFICE}", "ufw delete allow *22*|ssh|OpenSSH"),
         side="defender",
         title="Allow SSH from the office only",
         seconds=10,
@@ -918,13 +944,14 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="lock_account",
+        typed=(f"passwd -l|--lock {USER}", f"usermod -L|--lock {USER}", f"loginctl terminate-user {USER}", f"pkill|killall -u {USER}"),
         side="defender",
         title="Lock the account and close its sessions",
         seconds=8,
         vulnerabilities=("weak_password",),
         available=lambda w: bool(w.defender_knows.accepted_logins_from) and not _account(w).locked,
         run=_lock_account,
-        weight=lambda w: 2.5,
+        weight=lambda w: 1,
         why=f"The {USER} account is in the wrong hands, so nobody should be able to use it.",
         next_step="Find out what they did while they were inside.",
         lesson=(
@@ -935,6 +962,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="remove_sudo_rule",
+        typed=(f"rm *sudoers.d/{USER}", "sed *sudoers*"),
         side="defender",
         title="Remove the unsafe administrator rule",
         seconds=8,
@@ -943,7 +971,7 @@ DEFENDER_MOVES = (
             w.defender_knows.root_shell_seen and bool(_account(w).sudo_without_password)
         ),
         run=_remove_sudo_rule,
-        weight=lambda w: 6,
+        weight=lambda w: 5,
         why="This rule is how they became root. It has to go.",
         next_step="Look for a backdoor, because they had full control.",
         lesson=(
@@ -954,6 +982,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="remove_key",
+        typed=("sed|rm *root/.ssh/authorized_keys",),
         side="defender",
         title="Delete the planted key",
         seconds=7,
@@ -970,6 +999,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="no_root_login",
+        typed=("echo|printf|sed|tee ~*permitrootlogin*no* *ssh*",),
         side="defender",
         title="Turn off root logins over SSH",
         seconds=9,
@@ -990,6 +1020,7 @@ DEFENDER_MOVES = (
     ),
     Move(
         id="encrypt_backup",
+        typed=("gpg -c|--symmetric|-e|--encrypt|--recipient *customers.sql", "openssl enc *customers.sql", "age *customers.sql"),
         side="defender",
         title="Encrypt the customer backup",
         seconds=20,
@@ -1010,9 +1041,138 @@ DEFENDER_MOVES = (
 )
 
 
-def new_world(rng: random.Random) -> World:
+DECOYS = (
+    decoy(
+        id="look_up_owner",
+        side="attacker",
+        title="Look up who owns the address",
+        command=f"whois {TARGET}",
+        output="NetName: TEST-NET-2\nOrgName: Example Hosting",
+        summary="The record names a hosting company. It says nothing about a way in.",
+        lesson="Public records are quiet to read, but they do not bring the attacker closer to a login.",
+        typed=("whois",),
+    ),
+    decoy(
+        id="scan_website",
+        side="attacker",
+        title="Scan the website for known holes",
+        command=f"nikto -h http://{TARGET}",
+        output="+ Server: nginx/1.24.0\n+ 0 item(s) reported on remote host",
+        summary="The website is a plain page with nothing to attack.",
+        lesson="The weakness on this server is its login, so time spent on the website is lost.",
+        typed=("nikto",),
+        seconds=60,
+    ),
+    decoy(
+        id="try_empty_root",
+        side="attacker",
+        title="Try root with no password",
+        command=f"ssh -o PreferredAuthentications=none root@{TARGET}",
+        output=f"root@{TARGET}: Permission denied (publickey,password).",
+        summary="The server refused. It never lets root in without a key.",
+        lesson="Servers have refused empty root passwords for many years, so this almost never works.",
+        typed=(f"ssh *none* root@{TARGET}",),
+    ),
+    decoy(
+        id="restart_ssh",
+        side="defender",
+        title="Restart the SSH service",
+        command="sudo systemctl restart ssh",
+        output="",
+        summary="SSH restarted with the same settings. Open sessions stayed open.",
+        lesson="A restart changes no setting and closes no session, so the attacker does not even notice it.",
+        typed=("systemctl|service restart ssh|sshd|ssh.service",),
+    ),
+    decoy(
+        id="update_packages",
+        side="defender",
+        title="Install software updates",
+        command="sudo apt upgrade -y",
+        output="0 upgraded, 0 newly installed, 0 to remove.",
+        summary="Everything was already up to date.",
+        lesson="Updates are a good habit, but this attack uses a weak password and unsafe settings, not old software.",
+        typed=("apt|apt-get upgrade|update|full-upgrade|dist-upgrade",),
+        seconds=60,
+    ),
+    decoy(
+        id="check_disk",
+        side="defender",
+        title="Check the disk space",
+        command="df -h /",
+        output="Filesystem  Size  Used Avail Use% Mounted on\n/dev/sda1    40G   11G   27G  29% /",
+        summary="There is plenty of space. This says nothing about intruders.",
+        lesson="Disk space does not show who is on the server or what they changed.",
+        typed=("df",),
+    ),
+)
+
+
+def situation(w: SshWorld, side: Side) -> list[str]:
+    return _attacker_situation(w) if side == "attacker" else _defender_situation(w)
+
+
+def _attacker_situation(w: SshWorld) -> list[str]:
+    k, session, facts = w.attacker_knows, w.attacker_session, []
+    if w.attacker.address in k.unreachable:
+        facts.append(f"The server no longer answers your address, {w.attacker.address}.")
+        facts.append(f"You have {len(w.attacker.spare_addresses)} other addresses left.")
+    if session:
+        facts.append(f"You have an open session as {session.login} on the server.")
+        if session.acting_as == "root" and session.login != "root":
+            facts.append("In that session you act as root.")
+    elif k.sudo_rule or k.backdoor_planted:
+        facts.append("Your session on the server was closed.")
+    if k.password:
+        facts.append(f"You know the password for {USER}: {k.password}.")
+    if k.passwords_refused:
+        facts.append("The server no longer lets you in with a password.")
+    if k.backdoor_planted:
+        facts.append("Your planted key was refused." if k.backdoor_refused else "Your key is planted in the root account.")
+    if k.file_unreadable:
+        facts.append("Only an encrypted copy of the customer file is left.")
+    return facts
+
+
+def _defender_situation(w: SshWorld) -> list[str]:
+    k, d, facts = w.defender_knows, w.defender, []
+    if k.accepted_logins_from:
+        facts.append(f"Someone got in from {join(k.accepted_logins_from)}.")
+    elif k.failed_logins_from:
+        facts.append(f"{join(k.failed_logins_from)} is guessing passwords.")
+    elif k.probe_seen:
+        facts.append("A stranger connected and left.")
+    if k.root_shell_seen:
+        facts.append("The attacker became root.")
+    if k.backdoor_seen and KEY_LABEL in d.root_keys:
+        facts.append("An unknown key can open the root account.")
+    if k.blocked:
+        facts.append(f"You blocked {join(k.blocked)}.")
+    done = [
+        (not d.password_logins, "SSH ignores passwords."),
+        (not d.open_to_everyone(), "Only the office can reach SSH."),
+        (_account(w).locked, f"{USER} is locked."),
+        (not _account(w).sudo_without_password, "The unsafe administrator rule is gone."),
+        (not d.root_key_logins, "Root cannot log in over SSH."),
+        (d.secret_encrypted, "The customer backup is encrypted."),
+    ]
+    return facts + [text for yes, text in done if yes]
+
+
+def evidence(w: SshWorld) -> set[str]:
+    k = w.defender_knows
+    found = {
+        "scan": k.probe_seen or k.attack_seen,
+        "guess": bool(k.failed_logins_from),
+        "login": bool(k.accepted_logins_from),
+        "admin": k.root_shell_seen,
+        "backdoor": k.backdoor_seen,
+    }
+    return {stage for stage, seen in found.items() if seen}
+
+
+def new_world(rng: random.Random) -> SshWorld:
     passwords = ("sunshine1", "deploy123", "welcome1", "qwerty2024")
-    return World(
+    return SshWorld(
         defender=DefenderMachine(
             hostname="web01",
             address=TARGET,
@@ -1029,7 +1189,7 @@ def new_world(rng: random.Random) -> World:
             secret_file=SECRET,
             services={22: ("ssh", "OpenSSH 9.6p1 Ubuntu"), 80: ("http", "nginx 1.24.0")},
         ),
-        attacker=AttackerMachine(["192.0.2.10", "192.0.2.44", "192.0.2.91"]),
+        attacker=AttackerMachine(pick_addresses(rng, (2, 3, 3)), guesses_needed=rng.choice((1, 1, 2, 3))),
     )
 
 
@@ -1046,6 +1206,17 @@ SCENARIO = Scenario(
         "and keep the customer file safe."
     ),
     asset="Customer file",
+    attacker_brief=(
+        f"Your target is a Linux web server at {TARGET}. It may accept logins over SSH. "
+        f"{USER} is a common account name. The customer file is {SECRET}."
+    ),
+    defender_brief=(
+        f"You look after web01, a Linux web server. Staff log in over SSH from the office network, {OFFICE}, "
+        f"and an account called {USER} publishes the website. The customer backup is {SECRET}. "
+        f"Site settings for SSH go in {HARDENING}."
+    ),
+    situation=situation,
+    evidence=evidence,
     stages=(
         Stage("scan", "Scan"),
         Stage("guess", "Guess"),
@@ -1092,7 +1263,7 @@ SCENARIO = Scenario(
             lambda w: not w.defender.secret_encrypted,
         ),
     ),
-    moves=ATTACKER_MOVES + DEFENDER_MOVES,
+    moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

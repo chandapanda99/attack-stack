@@ -6,8 +6,14 @@ responds, and how it ends.
 
 Both machines are simulated. The app never scans, attacks or changes a real system.
 
-The first attack is SSH password guessing: a weak login, an unsafe administrator rule, a
-planted key and a stolen customer file.
+There are four attacks:
+
+- **SSH password guessing:** a weak login, an unsafe administrator rule, a planted key and a
+  stolen customer file.
+- **SQL injection:** a search box that passes text to the database, a cracked staff password and
+  stolen customer records.
+- **Web shell:** an upload form that accepts programs, a password left in a file and a way back in.
+- **Ransomware:** a stolen login, deleted backups and encrypted shared files.
 
 ## Run it
 
@@ -20,8 +26,23 @@ uv run main.py
 Your browser opens at http://127.0.0.1:8470. Use `--port` to pick another port, or
 `--no-browser` to start only the server.
 
-A run waits for you: select **Next turn** to play each move, or choose a speed to let it play by
-itself.
+Each attack has its own odds, and no two runs start quite alike: a password may be harder to crack,
+or the attacker may have fewer spare addresses.
+
+## Watch, or play a side
+
+Pick one under **How to play** on the start screen:
+
+- **Automatic:** agents play both sides. Select **Next turn** for each move, or **Auto-play** to let it
+  run by itself.
+- **Multiple choice:** you play the attacker or the defender and pick each move from three to five.
+  At least one is weaker than the rest. The app fills in the command.
+- **Manual:** you play a side by typing commands. The app reads what a command would do, so
+  `passwd -l deploy` and `usermod -L deploy` both lock the account. A command that does nothing
+  here does not use up your turn. You can ask for a hint.
+
+When you play a side, an agent plays the other one. Its moves stay secret until the run ends,
+unless you choose **Shown** on the start screen. The results compare your moves with stronger ones.
 
 ## Let AI agents play
 
@@ -86,7 +107,9 @@ moves and says why, so it cannot invent a command or a result. Each agent sees o
 machine.
 
 To add an attack, write a new file in `attackstack/scenarios` and list it in that folder's
-`__init__.py`.
+`__init__.py`. The agents, both ways to play and the tests then cover it. Each move lists what a
+person can type for it (`typed`, described in `engine/shell.py`), and a few weak ideas (`decoy`)
+are offered only to people.
 
 ## Test it
 

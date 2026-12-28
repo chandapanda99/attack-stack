@@ -6,7 +6,8 @@ import { session, startRun } from "../session.js";
 
 export async function startScreen() {
   const [scenarios, settings] = await Promise.all([api("GET", "/scenarios"), api("GET", "/settings")]);
-  let scenario = scenarios[0];
+  const { setup } = session;
+  let scenario = scenarios.find((s) => s.id === setup.scenario) ?? scenarios[0];
 
   const problem = h("p", { class: "notice", role: "alert", hidden: true });
   const showProblem = (message) => {
@@ -25,14 +26,53 @@ export async function startScreen() {
   };
   describe();
 
+  const players = { attacker: h("div", {}), defender: h("div", {}) };
+  const choiceField = (label, options, value, onchange) =>
+    h("div", { class: "field" }, h("strong", { "aria-hidden": "true" }, label), choice(label, options, value, onchange));
+  const sideField = choiceField(
+    "Your side",
+    [
+      ["attacker", "Attacker"],
+      ["defender", "Defender"],
+    ],
+    setup.side,
+    (side) => {
+      setup.side = side;
+      drawPlayers();
+    },
+  );
+  const opponentField = choiceField(
+    "The other side's moves",
+    [
+      ["hidden", "Secret until the end"],
+      ["shown", "Shown"],
+    ],
+    setup.showOpponent ? "shown" : "hidden",
+    (value) => {
+      setup.showOpponent = value === "shown";
+    },
+  );
+
   const corner = (side, title) =>
     h(
       "section",
       { class: `corner ${side}` },
       h("h2", {}, title),
       goals[side],
-      field("Played by", rolePicker(settings, side, showProblem)),
+      players[side],
     );
+
+  const drawPlayers = () => {
+    const playing = setup.mode !== "automatic";
+    for (const side of ["attacker", "defender"]) {
+      players[side].replaceChildren(
+        playing && setup.side === side
+          ? h("p", { class: "you" }, "You play this side")
+          : field("Played by", rolePicker(settings, side, showProblem)),
+      );
+    }
+    sideField.hidden = opponentField.hidden = !playing;
+  };
 
   const start = h(
     "button",
@@ -43,8 +83,8 @@ export async function startScreen() {
         try {
           await startRun(scenario);
           session.run.players = {
-            attacker: playerName(settings, "attacker"),
-            defender: playerName(settings, "defender"),
+            attacker: session.run.side === "attacker" ? "you" : playerName(settings, "attacker"),
+            defender: session.run.side === "defender" ? "you" : playerName(settings, "defender"),
             explainer: playerName(settings, "explainer"),
           };
           location.hash = "#/run";
@@ -57,6 +97,9 @@ export async function startScreen() {
     "Start the attack",
   );
 
+  const versus = h("div", { class: "versus" }, corner("attacker", "Attacker"), corner("defender", "Defender"));
+  drawPlayers();
+
   const element = h(
     "div",
     { class: "page" },
@@ -67,11 +110,11 @@ export async function startScreen() {
       h(
         "div",
         { class: "intro" },
-        h("h1", {}, "Watch a cyberattack from both sides"),
+        h("h1", {}, "Watch a cyberattack, or play one side"),
         summary,
         h("p", { class: "soft small" }, "Both machines are simulated. Nothing on your computer or network is touched."),
       ),
-      h("div", { class: "versus" }, corner("attacker", "Attacker"), corner("defender", "Defender")),
+      versus,
       h(
         "section",
         { class: "section" },
@@ -91,23 +134,36 @@ export async function startScreen() {
             scenario.id,
             (id) => {
               scenario = scenarios.find((s) => s.id === id);
+              setup.scenario = id;
               describe();
             },
           ),
         ),
-        h(
-          "div",
-          { class: "field" },
-          h("span", { "aria-hidden": "true" }, h("strong", {}, "Explanations")),
-          choice("Explanations", level.options, level.get(), level.set),
+        field(
+          "How to play",
+          select(
+            [
+              ["automatic", "Automatic: watch both sides"],
+              ["choice", "Multiple choice: pick each move"],
+              ["manual", "Manual: type each command"],
+            ],
+            setup.mode,
+            (mode) => {
+              setup.mode = mode;
+              drawPlayers();
+            },
+          ),
         ),
+        sideField,
+        opponentField,
+        choiceField("Explanations", level.options, level.get(), level.set),
         start,
       ),
       settings.connections.length === 0 &&
         h(
           "p",
           { class: "soft" },
-          "The built-in rules play both sides until you add an AI service. ",
+          "The built-in rules play for the agents until you add an AI service. ",
           h("a", { href: "#/ai" }, "Add an AI service"),
         ),
     ),

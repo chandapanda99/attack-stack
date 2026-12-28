@@ -79,6 +79,12 @@ class Move:
     technique: Technique | None = None
     # Attacker: the vulnerability used. Defender: the vulnerabilities this can fix.
     vulnerabilities: tuple[str, ...] = ()
+    # What a person can type to make this move. See `shell.matches` for the format.
+    typed: tuple[str, ...] = ()
+    # Says why a typed command misses its target, or None when it is right.
+    check_typed: Callable[[World, str], str | None] | None = None
+    # A weak idea, offered only to people. Agents and the built-in rules never see it.
+    decoy: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,16 @@ class Scenario:
     # True while the attacker has a session or any working way back in.
     attacker_has_way_in: Callable[[World], bool]
     asset: str
+    # What each side knows before the first turn.
+    attacker_brief: str
+    defender_brief: str
+    # What a side knows now, as short sentences. Never what only the other side knows.
+    situation: Callable[[World, Side], list[str]]
+    # The stages that the defender has found proof of.
+    evidence: Callable[[World], set[str]]
+    asset_lost_word: str = "Stolen"
+    attacker_prompt: str = "$"
+    defender_prompt: str = "admin@web01:~$"
     max_turns: int = 40
     # Turns the defender gets to clean up once the attacker has run out of options.
     cleanup_turns: int = 6
@@ -108,5 +124,11 @@ class Scenario:
     def move(self, move_id: str) -> Move:
         return self._by_id[move_id]
 
-    def available(self, world: World, side: Side) -> list[Move]:
-        return [m for m in self.moves if m.side == side and m.available(world)]
+    def available(self, world: World, side: Side, *, decoys: bool = False) -> list[Move]:
+        return [m for m in self.moves if m.side == side and (decoys or not m.decoy) and m.available(world)]
+
+    def goal(self, side: Side) -> str:
+        return self.attacker_goal if side == "attacker" else self.defender_goal
+
+    def brief(self, side: Side) -> str:
+        return self.attacker_brief if side == "attacker" else self.defender_brief

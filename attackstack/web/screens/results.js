@@ -20,6 +20,7 @@ export async function resultsScreen() {
         again.disabled = true;
         try {
           const { players } = run;
+          Object.assign(session.setup, { mode: run.mode, side: run.side ?? session.setup.side });
           await startRun(scenario);
           session.run.players = players;
           location.hash = "#/run";
@@ -56,6 +57,7 @@ export async function resultsScreen() {
       ),
       h("section", { class: "section" }, h("h2", {}, "How far the attacker got"), path(scenario.stages, state)),
       h("section", { class: "section" }, h("h2", {}, "The run in figures"), figures(results, scenario)),
+      results.review?.length > 0 && h("section", { class: "section" }, h("h2", {}, "Your choices"), ...choices(results.review)),
       h("section", { class: "section" }, h("h2", {}, "Weaknesses"), weaknesses(state)),
       h("section", { class: "section" }, h("h2", {}, "Attacks tried"), attacks(results)),
       h("section", { class: "section" }, h("h2", {}, "Every move"), review(run)),
@@ -96,6 +98,33 @@ function table(headings, rows) {
       h("tbody", {}, rows),
     ),
   );
+}
+
+/** The user's moves beside stronger ones. */
+function choices(moves) {
+  const strong = moves.filter((move) => !move.better).length;
+  return [
+    h(
+      "p",
+      {},
+      `${strong} of your ${moves.length} moves were strong. `,
+      "To judge a move, the app played on from it many times with the built-in rules on both sides. That is hindsight, so a weaker move may still have looked sensible.",
+    ),
+    table(
+      ["Turn", "Your move", "Stronger move"],
+      moves.map((move) =>
+        h(
+          "tr",
+          {},
+          h("td", { class: "number" }, move.turn),
+          h("td", {}, h("strong", {}, move.title), h("br"), move.better ? move.lesson : move.summary),
+          move.better
+            ? h("td", {}, h("strong", {}, move.better.title), h("br"), move.better.lesson)
+            : h("td", {}, "Yours was a strong choice"),
+        ),
+      ),
+    ),
+  ];
 }
 
 function weaknesses(state) {
@@ -156,7 +185,7 @@ function review(run) {
             "div",
             { class: "body" },
             turnFacts(turn, run),
-            h("p", {}, h("strong", {}, "Why: "), turn.reason),
+            turn.reason && h("p", {}, h("strong", {}, "Why: "), turn.reason),
             h("pre", {}, transcript(turn)),
           ),
         ),

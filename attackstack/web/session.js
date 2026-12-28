@@ -1,13 +1,26 @@
 import { api } from "./api.js";
 
 /** The run on screen. It is not saved, so closing or reloading the page ends it. */
-export const session = { run: null };
+export const session = {
+  run: null,
+  /** What was chosen on the start screen. `mode` is automatic, choice or manual. */
+  setup: { scenario: null, mode: "automatic", side: "defender", showOpponent: false },
+};
 
 export async function startRun(scenario) {
-  const { id, state } = await api("POST", "/runs", { scenario: scenario.id });
+  const { mode, side, showOpponent } = session.setup;
+  const { id, state } = await api("POST", "/runs", {
+    scenario: scenario.id,
+    mode,
+    side: mode === "automatic" ? null : side,
+    show_opponent: showOpponent,
+  });
   session.run = {
     id,
     scenario,
+    mode,
+    /** The side the user plays, or null when they watch. */
+    side: mode === "automatic" ? null : side,
     state,
     players: null,
     turns: [],
@@ -16,13 +29,18 @@ export async function startRun(scenario) {
   };
 }
 
-export async function playTurn(run) {
-  const { turn, state, results } = await api("POST", `/runs/${run.id}/turn`);
-  run.turns.push(turn);
+/** Play one turn. `move` is the user's own, as { move } or { command }. */
+export async function playTurn(run, move) {
+  const { turn, reply, state, results, turns } = await api("POST", `/runs/${run.id}/turn`, move);
+  if (turn) run.turns.push(turn);
+  // The other side's moves are revealed when the run ends.
+  if (turns) run.turns = turns;
   run.state = state;
   run.results = results;
-  return turn;
+  return { turn, reply };
 }
+
+export const getHint = (run) => api("POST", `/runs/${run.id}/hint`);
 
 export function explanation(run, number, level) {
   const key = `${number}/${level}`;

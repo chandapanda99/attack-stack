@@ -6,14 +6,14 @@ import asyncio
 import random
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Self
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from .. import __version__
 from ..ai.client import AIUnavailable
@@ -27,7 +27,9 @@ from ..ai.connections import (
 )
 from ..ai.players import ExplanationReply, Level, Players
 from ..ai.settings_file import FileProblem, describe_place, find_file, read_file
-from ..engine.game import Run, Turn, technique_dict
+from ..engine import coach
+from ..engine.game import Decision, Run, Turn, technique_dict
+from ..engine.world import Side
 from ..scenarios import SCENARIOS
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -35,9 +37,31 @@ APP_HEADER = "x-attack-stack"
 RUNS_KEPT = 20
 
 
+Mode = Literal["automatic", "choice", "manual"]
+
+
 class StartRun(BaseModel):
     scenario: str
     seed: int | None = None
+    mode: Mode = "automatic"
+    # The side the user plays, in every mode but automatic.
+    side: Side | None = None
+    show_opponent: bool = False
+
+    @model_validator(mode="after")
+    def _check_side(self) -> Self:
+        if self.mode == "automatic":
+            self.side = None
+        elif self.side is None:
+            raise ValueError("Choose a side to play.")
+        return self
+
+
+class Play(BaseModel):
+    """The user's own move. Empty when an agent is to move."""
+
+    move: str | None = None
+    command: str | None = Field(default=None, max_length=1000)
 
 
 class SaveConnection(ConnectionInput):
@@ -53,15 +77,98 @@ class SaveRoles(BaseModel):
 
 
 class LiveRun:
-    """A run in progress. It lives in memory and is gone when the app closes."""
+    """A run in progress. It lives in memory and is gone when the app closes"""
 
-    def __init__(self, run: Run) -> None:
+    def __init__(self, run: Run, mode: Mode = "automatic", side: Side | None = None, show_opponent: bool = False) -> None:
         self.run = run
+        self.mode = mode
+        self.side = side
+        self.hides_opponent = side is not None and not show_opponent
+        # For the user's next move: how good each one is, and which ones to offer.
+        self.ratings: dict[str, float] = {}
+        self.choices: list[str] = []
+        self.hints_given = 0
+        self.judged: list[coach.Judged] = []
         self.lock = asyncio.Lock()
         self.explanations: dict[tuple[int, Level], ExplanationReply] = {}
 
+    @property
+    def users_turn(self) -> bool:
+        return self.run.outcome is None and self.run.to_move == self.side
 
-def turn_dict(turn: Turn, run: Run) -> dict[str, Any]:
+    def hides(self, turn: Turn) -> bool:
+        """The other side's moves stay secret until the run is over."""
+        return self.hides_opponent and self.run.outcome is None and turn.side != self.side
+
+    def prepare(self) -> None:
+        """Rate the moves the user has now. Takes up to a second, so run it in a thread."""
+        self.ratings, self.choices, self.hints_given = {}, [], 0
+        if self.users_turn:
+            self.ratings = coach.rate(self.run)
+            if self.mode == "choice":
+                self.choices = [m.id for m in coach.pick_choices(self.run, self.ratings)]
+
+    def play_for_user(self, body: Play) -> Turn | coach.Reply:
+        ratings = self.ratings
+        if self.mode == "choice":
+            if body.move not in self.choices:
+                raise HTTPException(409, "Pick one of the moves on the screen.")
+            turn = self.run.play(Decision(body.move, "", "", chosen_by=coach.YOU))
+        else:
+            if body.command is None:
+                raise HTTPException(409, "Type a command first.")
+            move = coach.interpret(self.run, body.command)
+            if isinstance(move, coach.Reply):
+                return move
+            turn = coach.play_typed(self.run, move, body.command)
+        self.judged.append(coach.judge(turn, ratings, self.run))
+        return turn
+
+    def state(self) -> dict[str, Any]:
+        """What the page may show now. It never includes what the user has yet to find out."""
+        run, side = self.run, self.side
+        state = run.snapshot()
+        if side is None or run.outcome is not None:
+            return state
+        if self.hides_opponent:
+            del state["attacker_done"]
+            if side == "defender":
+                known = run.scenario.evidence(run.world)
+                order = [s.id for s in run.scenario.stages]
+                state["stages_reached"] = [s for s in order if s in known]
+                state["stage_index"] = max((order.index(s) for s in known), default=-1)
+                for weakness in state["vulnerabilities"]:
+                    weakness["exploited"] = weakness["stage"] in known
+            else:
+                for weakness in state["vulnerabilities"]:
+                    weakness["fixed"] = False
+        if self.users_turn:
+            state["situation"] = run.situation(side)
+            state["choices"] = [{"id": id_, "title": run.scenario.move(id_).title} for id_ in self.choices]
+        return state
+
+    def results(self) -> dict[str, Any] | None:
+        if self.run.outcome is None:
+            return None
+        results = self.run.results()
+        if self.side:
+            results["review"] = [
+                {
+                    "turn": j.turn.number,
+                    "title": j.turn.move.title,
+                    "summary": j.turn.summary,
+                    "lesson": j.turn.move.lesson,
+                    "better": {"title": j.better.title, "lesson": j.better.lesson} if j.better else None,
+                }
+                for j in self.judged
+            ]
+        return results
+
+
+def turn_dict(turn: Turn, live: LiveRun) -> dict[str, Any]:
+    if live.hides(turn):
+        return {"number": turn.number, "side": turn.side, "clock": turn.clock, "hidden": True}
+    run = live.run
     stage = next((s.name for s in run.scenario.stages if s.id == turn.move.stage), None)
     return {
         "number": turn.number,
@@ -151,6 +258,10 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
                 "stages": [{"id": stage.id, "name": stage.name} for stage in s.stages],
                 "attacker_goal": s.attacker_goal,
                 "defender_goal": s.defender_goal,
+                "attacker_brief": s.attacker_brief,
+                "defender_brief": s.defender_brief,
+                "attacker_prompt": s.attacker_prompt,
+                "defender_prompt": s.defender_prompt,
             }
             for s in SCENARIOS.values()
         ]
@@ -162,30 +273,53 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
             raise HTTPException(404, "That attack does not exist.")
         seed = random.randrange(1_000_000) if body.seed is None else body.seed
         run_id = uuid4().hex
-        runs[run_id] = LiveRun(Run(scenario, seed))
+        live = LiveRun(Run(scenario, seed), body.mode, body.side, body.show_opponent)
+        live.prepare()
+        runs[run_id] = live
         while len(runs) > RUNS_KEPT:
             runs.popitem(last=False)
-        return {"id": run_id, "seed": seed, "state": runs[run_id].run.snapshot()}
+        return {"id": run_id, "seed": seed, "state": live.state()}
 
     @api.post("/runs/{run_id}/turn")
-    async def next_turn(run_id: str) -> dict[str, Any]:
+    async def next_turn(run_id: str, body: Play | None = None) -> dict[str, Any]:
+        """Play one turn: the user's own move when it is their turn, otherwise an agent's."""
         live = find_run(run_id)
         async with live.lock:
             run = live.run
             if run.outcome is not None:
                 raise HTTPException(409, "This run has already finished.")
-            turn = run.play(await players.choose(run))
-            return {
-                "turn": turn_dict(turn, run),
-                "state": run.snapshot(),
-                "results": run.results() if run.outcome else None,
-            }
+            typed = body and (body.move is not None or body.command is not None)
+            if live.users_turn:
+                turn = live.play_for_user(body or Play())
+                if isinstance(turn, coach.Reply):
+                    return {"turn": None, "reply": {"output": turn.output, "note": turn.note}, "state": live.state(), "results": None}
+            elif typed:
+                raise HTTPException(409, "Wait for the other side to move.")
+            else:
+                turn = run.play(await players.choose(run))
+            await asyncio.to_thread(live.prepare)
+            reply = {"turn": turn_dict(turn, live), "reply": None, "state": live.state(), "results": live.results()}
+            if live.side and run.outcome:
+                # Now the other side's moves can be shown too.
+                reply["turns"] = [turn_dict(t, live) for t in run.turns]
+            return reply
+
+    @api.post("/runs/{run_id}/hint")
+    async def hint(run_id: str) -> dict[str, Any]:
+        live = find_run(run_id)
+        async with live.lock:
+            if live.mode != "manual" or not live.users_turn:
+                raise HTTPException(409, "Hints are for your own turn in manual mode.")
+            live.hints_given = min(live.hints_given + 1, 2)
+            return coach.hint(live.run, live.hints_given)
 
     @api.post("/runs/{run_id}/turns/{number}/explanation")
     async def explain(run_id: str, number: int, level: Level = "learning") -> ExplanationReply:
         live = find_run(run_id)
         if not 1 <= number <= len(live.run.turns):
             raise HTTPException(404, "That turn has not happened.")
+        if live.hides(live.run.turns[number - 1]):
+            raise HTTPException(409, "You will see this move when the run ends.")
         known = live.explanations.get((number, level))
         if known is None:
             known = await players.explain(live.run, live.run.turns[number - 1], level)
@@ -246,7 +380,7 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, problem: RequestValidationError) -> JSONResponse:
-        # The default reply echoes the input, which could include a key.
+        # The default reply echoes the input, which could include a key
         first = problem.errors()[0]
         message = str(first["msg"]).removeprefix("Value error, ")
         if first["type"] != "value_error":
@@ -256,7 +390,7 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
     @app.middleware("http")
     async def this_computer_only(request: Request, call_next):
         # Refuse other host names (a hostile page can point its own name at this computer)
-        # and API calls without our header (which other sites are not allowed to add).
+        # & API calls without our header (which other sites are not allowed to add)
         if not is_loopback(request.url.hostname or ""):
             return JSONResponse({"detail": "Open Attack Stack at 127.0.0.1."}, 403)
         if request.url.path.startswith("/api/") and APP_HEADER not in request.headers:

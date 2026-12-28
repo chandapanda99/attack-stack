@@ -17,6 +17,11 @@ ANSWER_LIMIT = 8000
 CLOUD_TIMEOUT = 90.0
 LOCAL_TIMEOUT = 240.0
 
+# Reasoning counts towards the answer limit, so high effort needs more room and more time
+HIGH_EFFORT = {"high", "xhigh", "max"}
+HIGH_EFFORT_ANSWER_LIMIT = 20000
+HIGH_EFFORT_TIMEOUT = 240.0
+
 
 class AIUnavailable(Exception):
     """The AI gave no usable answer. The message is written for the user."""
@@ -37,11 +42,7 @@ def build_model(connection: Connection, key: str | None) -> Model:
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.azure import AzureProvider
 
-            provider = AzureProvider(
-                azure_endpoint=azure_address(connection),
-                api_version=connection.api_version,
-                api_key=key,
-            )
+            provider = AzureProvider(azure_endpoint=azure_address(connection), api_version=connection.api_version, api_key=key)
             return OpenAIChatModel(connection.model, provider=provider)
         case "claude":
             from pydantic_ai.models.anthropic import AnthropicModel
@@ -58,9 +59,7 @@ def build_model(connection: Connection, key: str | None) -> Model:
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
-            provider = OpenAICompatibleProvider(
-                "compatible", base_url=connection.address, api_key=key
-            )
+            provider = OpenAICompatibleProvider("compatible", base_url=connection.address, api_key=key)
             return OpenAIChatModel(connection.model, provider=provider)
 
 
@@ -75,6 +74,25 @@ def azure_address(connection: Connection) -> str:
 def ollama_address(connection: Connection) -> str:
     address = (connection.address or "").rstrip("/")
     return address if urlparse(address).path.strip("/") else f"{address}/v1"
+
+
+def model_settings(connection: Connection) -> ModelSettings:
+    effort = connection.reasoning_effort
+    limit = HIGH_EFFORT_ANSWER_LIMIT if effort in HIGH_EFFORT else ANSWER_LIMIT
+    if effort is None:
+        return ModelSettings(max_tokens=limit)
+    if connection.kind in ("azure", "ollama", "compatible"):
+        # Pydantic AI drops `thinking` for models it does not recognise, such as Azure deployments.
+        from pydantic_ai.models.openai import OpenAIChatModelSettings
+
+        return OpenAIChatModelSettings(max_tokens=limit, openai_reasoning_effort=effort)
+    return ModelSettings(max_tokens=limit, thinking=effort)
+
+
+def time_limit(connection: Connection) -> float:
+    if connection.kind == "ollama":
+        return LOCAL_TIMEOUT
+    return HIGH_EFFORT_TIMEOUT if connection.reasoning_effort in HIGH_EFFORT else CLOUD_TIMEOUT
 
 
 class AIClient:
@@ -106,9 +124,7 @@ class AIClient:
                 except _FORMAT_PROBLEMS as problem:
                     if isinstance(problem, _NOT_FORMAT_PROBLEMS):
                         raise
-            reply = await self._run(
-                connection, model, instructions, prompt, answer, check, prompted=True
-            )
+            reply = await self._run(connection, model, instructions, prompt, answer, check, prompted=True)
             self._needs_prompted_format.add(identity)
             return reply
         except Exception as problem:
@@ -129,7 +145,7 @@ class AIClient:
             output_type=PromptedOutput(answer) if prompted else answer,
             instructions=instructions,
             retries=2,
-            model_settings=ModelSettings(max_tokens=ANSWER_LIMIT),
+            model_settings=model_settings(connection),
         )
 
         if check is not None:
@@ -142,8 +158,7 @@ class AIClient:
                     raise ModelRetry(str(problem)) from problem
                 return value
 
-        local = connection.kind == "ollama"
-        result = await agent.run(prompt, timeout=LOCAL_TIMEOUT if local else CLOUD_TIMEOUT)
+        result = await agent.run(prompt, timeout=time_limit(connection))
         return result.output
 
 

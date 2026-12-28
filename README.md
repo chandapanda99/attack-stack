@@ -104,12 +104,14 @@ The installer is not signed, so Windows SmartScreen shows a warning the first ti
 
 The engine decides what is possible and what happens. An agent only picks one of the possible
 moves and says why, so it cannot invent a command or a result. Each agent sees only its own
-machine.
+machine. For each move it reads a `guide`, which says what the move can and cannot do without giving
+away how it will turn out.
 
 To add an attack, write a new file in `attackstack/scenarios` and list it in that folder's
-`__init__.py`. The agents, both ways to play and the tests then cover it. Each move lists what a
-person can type for it (`typed`, described in `engine/shell.py`), and a few weak ideas (`decoy`)
-are offered only to people.
+`__init__.py`. The agents, both ways to play and the tests then cover it. Each move has a `guide`
+for the agents to read before choosing, and a `lesson` for afterwards. It also lists what a person can
+type for it (`typed`, described in `engine/shell.py`). A few weak ideas (`decoy`) are offered only to
+people.
 
 ## Test it
 

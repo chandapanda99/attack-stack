@@ -68,13 +68,16 @@ class Move:
     seconds: int
     available: Callable[[World], bool]
     run: Callable[[World, random.Random], Result]
-    # Plain-English teaching text, shown when no AI writes the explanation.
+    # Plain-English teaching text, written for after the move worked.
     lesson: str
     prevention: str
     # How strongly the built-in rules prefer this move. Zero means never.
     weight: Callable[[World], float]
     why: str
     next_step: str
+    # What the move can and cannot do, as known before making it. Agents read this to choose, so it
+    # must be true whatever happens next. It must not give away what only the other side knows.
+    guide: str = ""
     stage: str | None = None
     technique: Technique | None = None
     # Attacker: the vulnerability used. Defender: the vulnerabilities this can fix.

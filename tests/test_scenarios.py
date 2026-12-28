@@ -46,6 +46,7 @@ def test_the_parts_of_an_attack_fit_together(scenario):
     weaknesses = {v.id for v in scenario.vulnerabilities}
     for move in scenario.moves:
         assert move.typed, f"nobody can type {move.id}"
+        assert move.decoy or move.guide, f"agents are not told what {move.id} does"
         assert move.stage is None or move.stage in stages
         assert set(move.vulnerabilities) <= weaknesses
     used = {v for m in scenario.moves if m.side == "attacker" for v in m.vulnerabilities}
@@ -111,6 +112,31 @@ def test_a_slow_line_gives_the_defender_another_turn(slow, copies):
         run.play(Decision(quiet, "", ""))
         run.play(Decision("steal_records", "", ""))
         assert run.outcome == "attacker"
+
+
+@pytest.mark.parametrize(("fixed", "still_there"), [(False, True), (True, False)])
+def test_a_block_does_not_mention_a_hole_that_is_fixed(fixed, still_there):
+    run = play("sql-injection", "probe_search", "check_certificate", "list_tables", "read_web_log", "dump_records")
+    if fixed:
+        run.world.query_unsafe = False
+    turn = run.play(Decision("block_address", "", ""))
+    assert ("still there" in turn.summary) == still_there
+
+
+def test_the_database_log_names_only_the_table_that_was_read():
+    run = play("sql-injection", "probe_search", "check_certificate", "list_tables", "check_certificate", "dump_records", "read_db_log")
+    assert "customer records" in run.turns[-1].summary and "staff logins" not in run.turns[-1].summary
+
+
+def test_the_attacker_does_not_know_that_its_program_was_deleted():
+    run = play("ransomware", "sign_in", "read_login_log", "look_around", "check_changes", "bring_tool", "check_changes")
+    run.play(Decision("add_key", "", ""))
+    run.play(Decision("remove_tool", "", ""))
+    assert "encrypt_files" in {m.id for m in run.options()}
+    assert "Your program is ready at /tmp/locker." in run.situation("attacker")
+    assert not run.play(Decision("encrypt_files", "", "")).worked
+    run.play(Decision("check_changes", "", ""))
+    assert "bring_tool" in {m.id for m in run.options()}
 
 
 @pytest.mark.parametrize(("fast", "encrypted"), [(False, 1), (True, 2)])

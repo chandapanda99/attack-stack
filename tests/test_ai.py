@@ -8,7 +8,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from attackstack.ai.client import AIClient, azure_address, build_model, ollama_address
 from attackstack.ai.connections import Connection, ConnectionInput
-from attackstack.ai.players import Players, turn_prompt
+from attackstack.ai.players import Players, prepared_explanation, turn_prompt, turn_record
 from attackstack.engine.game import Decision, Run
 from attackstack.scenarios import SCENARIOS
 
@@ -32,7 +32,7 @@ def answering(*answers):
 
 
 def pick(move, plan="Next, guess the password."):
-    return {"move_id": move, "reason": "It is the obvious start.", "plan": plan}
+    return {"assessment": "Nothing is known yet.", "move_id": move, "reason": "It is the obvious start.", "plan": plan}
 
 
 async def test_the_ai_chooses_and_its_plan_comes_back_next_turn(store, local_ai):
@@ -52,6 +52,38 @@ async def test_each_side_is_only_told_what_it_has_seen():
     prompt = turn_prompt(run, "defender")
     assert "secret attacker plan" not in prompt
     assert "nmap" not in prompt
+
+
+def test_the_agent_is_told_what_moves_do_and_what_came_of_them():
+    run = Run(SSH, 1)
+    prompt = turn_prompt(run, "attacker")
+    assert SSH.move("scan").guide in prompt and SSH.move("scan").lesson not in prompt
+    run.play(Decision("scan", "", ""))
+    turn = run.play(Decision("read_ssh_log", "", ""))
+    run.play(Decision("guess_password", "", ""))
+    prompt = turn_prompt(run, "defender")
+    assert f"You did this on your last move: {turn.summary}" in prompt
+    assert "You have made 1 of about 20 moves." in prompt
+
+
+async def test_the_answer_format_lists_only_the_possible_moves(store, local_ai):
+    client, seen = answering(pick("scan"))
+    await Players(store, client).choose(Run(SSH, 1))
+    fields = seen[0][1].output_tools[0].parameters_json_schema["properties"]
+    assert list(fields) == ["assessment", "move_id", "reason", "plan"]
+    assert fields["move_id"]["enum"] == ["scan"]
+
+
+def test_a_failed_attack_is_not_explained_as_if_it_had_worked():
+    run = Run(SCENARIOS["web-shell"], 1)
+    run.play(Decision("find_form", "", ""))
+    run.play(Decision("restart_site", "", ""))
+    run.world.any_file_type = False
+    turn = run.play(Decision("upload_shell", "", ""))
+    assert not turn.worked
+    for text in (prepared_explanation(turn).why_it_matters, turn_record(turn, run)):
+        assert "The form took it" not in text
+        assert turn.move.guide in text
 
 
 async def test_an_impossible_move_is_sent_back_for_another_try(store, local_ai):

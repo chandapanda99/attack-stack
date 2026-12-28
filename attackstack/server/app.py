@@ -157,7 +157,7 @@ class LiveRun:
                     "turn": j.turn.number,
                     "title": j.turn.move.title,
                     "summary": j.turn.summary,
-                    "lesson": j.turn.move.lesson,
+                    "lesson": j.turn.background,
                     "better": {"title": j.better.title, "lesson": j.better.lesson} if j.better else None,
                 }
                 for j in self.judged

@@ -52,6 +52,7 @@ class OfficeWorld(NetWorld):
     shares_found: bool = False
     shares_refused: bool = False
     has_key: bool = False
+    tool_ready: bool = False
     key_refused: bool = False
     programs_refused: bool = False
     backups_refused: bool = False
@@ -148,7 +149,7 @@ def _bring_tool(w: OfficeWorld, rng: random.Random) -> Result:
         w.programs_refused = True
         out = "bash: /tmp/locker: Permission denied"
         return Result(False, [Command(text, out, INSIDE)], "The server no longer runs programs from the temporary folder.")
-    w.tool_present = True
+    w.tool_present = w.tool_ready = True
     return Result(True, [Command(text, "locker 3.1 (simulated)", INSIDE)], "The ransomware is on the server and able to run.")
 
 
@@ -166,6 +167,7 @@ def _delete_backups(w: OfficeWorld, rng: random.Random) -> Result:
 def _encrypt(w: OfficeWorld, rng: random.Random) -> Result:
     text = "/tmp/locker --path /srv/shares"
     if not w.tool_present:
+        w.tool_ready = False
         return Result(False, [Command(text, "bash: /tmp/locker: No such file or directory", INSIDE)], "The ransomware has been removed.")
     if not w.programs_anywhere:
         w.programs_refused = True
@@ -209,6 +211,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why=f"I bought {USER}'s password. If nothing else is asked, I am in.",
         next_step="See which files I can change.",
+        guide=(
+            "Opens a session with the stolen password. It fails if the account is locked or a second factor is "
+            "required. It looks like a normal login, but the log shows the address."
+        ),
         lesson=(
             "Many ransomware attacks start with a password that was stolen earlier, often through a fake email. "
             "To the server it looks like a normal login."
@@ -227,6 +233,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 8,
         why="They closed my session, but my own key may still be listed.",
         next_step="Carry on before they find the key.",
+        guide=(
+            "Returns with the added key, which works even if the password is locked or needs a second factor. It fails "
+            "if the key was removed or the server accepts only approved keys."
+        ),
         lesson="Locking the password does not affect a key. The account still opens for anyone whose key is listed.",
         prevention="When you lock an account, remove its keys as well.",
     ),
@@ -244,6 +254,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="I want to know how much damage this one account can do.",
         next_step="Make sure I can come back, then bring in my program.",
+        guide=(
+            "Shows which shared folders this account can change. It changes nothing, and it comes before deleting "
+            "backups or bringing in a program."
+        ),
         lesson="Ransomware can change only what its account can change. Here an ordinary user can change everyone's files.",
         prevention="Let people change only the folders they work in.",
     ),
@@ -256,11 +270,15 @@ ATTACKER_MOVES = (
         stage="stay",
         technique=SSH_KEYS,
         vulnerabilities=("own_keys",),
-        available=lambda w: _inside(w) and (not w.has_key or w.key_refused) and w.own_keys_allowed,
+        available=lambda w: _inside(w) and (not w.has_key or w.key_refused),
         run=_add_key,
         weight=lambda w: 5,
         why="If they change the password, my own key will still open the account.",
         next_step="Bring in the ransomware.",
+        guide=(
+            "Adds a key that opens this account even if the password stops working. It costs a turn and is not needed "
+            "to encrypt files."
+        ),
         lesson="Each user can list keys that open their account. An attacker who is logged in can quietly add one.",
         prevention="Keep the list of keys where only administrators can change it.",
     ),
@@ -273,11 +291,15 @@ ATTACKER_MOVES = (
         stage="tool",
         technique=TOOL,
         vulnerabilities=("programs_anywhere",),
-        available=lambda w: _inside(w) and w.shares_found and not (w.tool_present or w.programs_refused or w.shares_refused),
+        available=lambda w: _inside(w) and w.shares_found and not (w.tool_ready or w.programs_refused or w.shares_refused),
         run=_bring_tool,
         weight=lambda w: 7,
         why="I have access to the files. Now I need the program that locks them.",
         next_step="Delete the backups first, so nobody can undo it.",
+        guide=(
+            "Downloads the encryption program into the temporary folder. Nothing can be encrypted without it. The file "
+            "is easy to find, and it cannot run if the server blocks programs there."
+        ),
         lesson="The attacker downloads their own program into the temporary folder, where every user can write and run files.",
         prevention="Do not allow programs to run from temporary folders.",
     ),
@@ -292,9 +314,13 @@ ATTACKER_MOVES = (
         vulnerabilities=("reachable_backups",),
         available=lambda w: _inside(w) and w.shares_found and not (w.backups_deleted or w.backups_refused),
         run=_delete_backups,
-        weight=lambda w: 7 if w.tool_present else 5,
+        weight=lambda w: 7 if w.tool_ready else 5,
         why="With a backup they could simply restore the files. I have to remove it first.",
         next_step="Encrypt the shared files.",
+        guide=(
+            "Deletes the nightly backups, if this account is allowed to. As long as a backup exists, encrypted files "
+            "can be restored."
+        ),
         lesson="Backups on the same server, open to the same account, disappear together with everything else.",
         prevention="Protect backups so that no ordinary account can change them.",
     ),
@@ -308,12 +334,17 @@ ATTACKER_MOVES = (
         technique=ENCRYPT,
         vulnerabilities=("no_separate_copy",),
         available=lambda w: (
-            _inside(w) and w.shares_found and w.tool_present and w.encrypted < 2 and not (w.shares_refused or w.programs_refused)
+            _inside(w) and w.shares_found and w.tool_ready and w.encrypted < 2 and not (w.shares_refused or w.programs_refused)
         ),
         run=_encrypt,
         weight=lambda w: 9 if w.backups_deleted or w.backups_refused or w.encrypted else 1,
         why="Everything is ready. Each minute I wait is a minute for them to notice me.",
         next_step="Finish before anyone pulls the plug.",
+        guide=(
+            "Encrypts the shared files, in one turn or two depending on speed. Staff notice at once. If a backup still "
+            "exists, the damage can be undone. It fails if the program was removed or blocked, or the account can no "
+            "longer change the folders."
+        ),
         lesson="The program scrambles each file with a key that only the attacker has, then demands money for it.",
         prevention="Keep a separate copy somewhere this server cannot reach, and practice restoring it.",
     ),
@@ -518,6 +549,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 5 if not w.hostile else 2,
         why="The login log shows who came in, and from where.",
         next_step="Check anything from outside the office.",
+        guide=(
+            "Shows logins since the last look, with their addresses. A stolen password shows up as a successful login "
+            "from an unusual place. It does not show whether a session is still open."
+        ),
         lesson="A correct password from an unusual place is the main clue here. There are no failed attempts to give the attacker away.",
         prevention="Set up an alert for logins from new addresses.",
     ),
@@ -532,6 +567,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 4,
         why="If someone is inside right now, I want to see it.",
         next_step="Close any session that does not belong.",
+        guide=(
+            "Shows every session open right now, and where it comes from. Sessions stay open when an address is "
+            "blocked or a second factor is turned on."
+        ),
         lesson="who lists every open session, with the address each one came from.",
         prevention="Close sessions that have been idle for a while.",
     ),
@@ -546,6 +585,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 4,
         why="Ransomware changes thousands of files. The traces show up here first.",
         next_step="Stop whatever is making the changes.",
+        guide="Shows new programs in the temporary folder, and shared files that were just changed or renamed.",
         lesson="New programs in a temporary folder, or many files renamed at once, are early signs of ransomware.",
         prevention="Raise an alert when one account changes hundreds of files in a minute.",
     ),
@@ -560,6 +600,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 2 if w.attack_seen else 1,
         why="Backups decide how bad this can get. I need to know they are there.",
         next_step="Protect them, and copy them somewhere else.",
+        guide="Shows whether the nightly backups still exist and whether they are protected. It does not protect them.",
         lesson="Attackers go for the backups first, because a victim who can restore has no reason to pay.",
         prevention="Test a restore every month. A backup nobody has tried may not work.",
     ),
@@ -574,10 +615,11 @@ DEFENDER_MOVES = (
         weight=lambda w: 0.5 if "key" in w.found else 4,
         why="An intruder often leaves a key so they can come back without the password.",
         next_step="Remove any key nobody recognizes.",
+        guide="Shows whether an unknown key opens this account. A key like that still works after the password is locked.",
         lesson="Every key in this file opens the account. An unknown one is a way back in that survives a new password.",
         prevention="Keep a list of approved keys and compare against it automatically.",
     ),
-    block_address(ADMIN, "An open session stays open."),
+    block_address(ADMIN, lambda w: "An open session stays open.", "A session that is already open stays open."),
     Move(
         id="lock_account",
         typed=(f"passwd -l|--lock {USER}", f"usermod -L|--lock {USER}", f"loginctl terminate-user {USER}", f"pkill|killall -u {USER}"),
@@ -589,6 +631,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 4,
         why=f"{USER.capitalize()}'s account is in the wrong hands. This throws them out.",
         next_step="Look for a key they may have left.",
+        guide="Stops the stolen password and closes the open session. A key that was added to the account still works.",
         lesson="Locking stops the password, and closing the session throws the attacker out. A key they added still works.",
         prevention="Have a written plan, so anyone on the team can do this within minutes.",
     ),
@@ -603,6 +646,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 2 if "encrypt" in w.seen or "tool" in w.seen else 0.6,
         why="Every minute online costs more files. Unplugging it stops everything at once.",
         next_step="Fix the weaknesses before reconnecting it.",
+        guide=(
+            "Closes every session and refuses every outside connection at once, whatever password or key is used. The "
+            "office cannot work meanwhile, and it fixes no weakness."
+        ),
         lesson=(
             "Isolation is the first step in most ransomware plans. It ends every session immediately, "
             "but it also stops the office from working, and it fixes no weakness."
@@ -621,6 +668,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 2.5,
         why="A stolen password should not be enough to get in.",
         next_step="Close any session that is already open.",
+        guide="Makes the stolen password useless by itself. It does not close an open session or stop an added key.",
         lesson="The attacker has the password but not the phone. People who are already logged in stay logged in.",
         prevention="Turn this on for every account that can log in from outside.",
     ),
@@ -636,6 +684,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 2,
         why="One stolen account should not be able to damage everyone's work.",
         next_step="Get the attacker out.",
+        guide=(
+            "Takes away the account's right to change the shared folders, so encrypting them fails even while the "
+            "attacker is logged in. It does not bring back files that are already encrypted."
+        ),
         lesson="Ransomware runs with the rights of the account it uses. With fewer rights, it can damage fewer files.",
         prevention="Review who can change each folder at least once a year.",
     ),
@@ -650,6 +702,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 5,
         why="Without this program they cannot encrypt anything.",
         next_step="Make sure it cannot come back.",
+        guide="Deletes the program from the temporary folder. Someone who is still logged in can download it again.",
         lesson="This stops the encryption for now. An attacker who is still logged in needs one command to download it again.",
         prevention="Use malware protection that removes known ransomware by itself.",
     ),
@@ -665,6 +718,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 3,
         why="Nothing useful ever runs from the temporary folder.",
         next_step="Get the attacker out.",
+        guide=(
+            "Stops anything in the temporary folder from running, including a program that is already there. It does "
+            "not close the attacker's session."
+        ),
         lesson="Files can still be saved there, but none of them can be started. The attacker's program becomes useless.",
         prevention="Allow only approved programs to run on servers.",
     ),
@@ -680,6 +737,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 2.5,
         why="If the backups survive, we can undo everything else.",
         next_step="Copy them to another machine.",
+        guide="Stops ordinary accounts from deleting the backups. It cannot bring back backups that are already gone.",
         lesson="This flag stops ordinary accounts, including the stolen one, from changing or deleting the backups.",
         prevention="Use backup storage that refuses changes for a fixed number of days.",
     ),
@@ -697,6 +755,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 1,
         why="A copy they cannot reach takes away their whole threat.",
         next_step="Get the attacker out.",
+        guide=(
+            "Puts a copy on another machine, where someone on this server cannot delete it. If the nightly backups are "
+            "gone it copies the shared files instead, so it must happen before they are encrypted."
+        ),
         lesson="The attacker controls this server at most. A copy on another machine, with its own login, stays out of reach.",
         prevention="Keep three copies, on two kinds of storage, with one somewhere else.",
     ),
@@ -711,6 +773,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 8,
         why="With this key they can walk back in, whatever we do to the password.",
         next_step="Stop users from adding keys themselves.",
+        guide="Deletes the unknown key. It does not close an open session, and someone who is logged in could add another.",
         lesson="Deleting the key closes the spare door. A session that is already open is not affected.",
         prevention="Get an alert whenever a list of keys changes.",
     ),
@@ -726,6 +789,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 4,
         why="If only administrators can add keys, an intruder cannot leave one.",
         next_step="Bring back any damaged files.",
+        guide=(
+            "Makes the server ignore every key that users added themselves, including an unknown one that is already "
+            "there. It does not close open sessions."
+        ),
         lesson="The server now reads keys from a folder that users cannot change, so the attacker's key is ignored.",
         prevention="Use this setting on every server from the start.",
     ),
@@ -741,6 +808,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 6 if w.locked or w.isolated else 1.5,
         why="The backup has everything as it was last night.",
         next_step="Make sure this cannot happen again.",
+        guide=(
+            "Brings the shared files back from any backup that still exists. If the attacker can still get in, they "
+            "can encrypt them again, so get them out first."
+        ),
         lesson="A good backup makes the ransom pointless. Restore only once the attacker is out, or they can encrypt it all again.",
         prevention="Practice a full restore, so you know how long it takes.",
     ),
@@ -820,7 +891,7 @@ def situation(w: OfficeWorld, side: Side) -> list[str]:
     if side == "defender":
         halves = {1: "Half of the shared files do", 2: "None of the shared files"}
         found = [
-            ("login" in w.seen, f"Someone outside the office is using {USER}'s account."),
+            ("login" in w.seen, f"Someone outside the office has used {USER}'s account."),
             (w.encrypted > 0, f"Staff report a problem: {halves.get(w.encrypted, '')} {'not ' if w.encrypted == 1 else ''}open any more."),
             ("tool" in w.found, "The attacker's program is at /tmp/locker."),
             ("key" in w.found, f"An unknown key opens {USER}'s account."),
@@ -844,7 +915,7 @@ def situation(w: OfficeWorld, side: Side) -> list[str]:
         (w.shares_refused, f"{USER} can no longer change the shared folders."),
         (w.has_key and not w.key_refused, f"Your spare key is listed for {USER}'s account."),
         (w.key_refused, "Your spare key was refused."),
-        (_inside(w) and w.tool_present and not w.programs_refused, "Your program is ready at /tmp/locker."),
+        (_inside(w) and w.tool_ready and not w.programs_refused, "Your program is ready at /tmp/locker."),
         (w.programs_refused, "The server refuses to run your program."),
         (w.backups_deleted, "The nightly backups are deleted."),
         (w.backups_refused, "The backups cannot be deleted."),

@@ -14,6 +14,7 @@ explanations = "rules"
 # You can write key = "..." instead, but then the key sits in this file as plain text.
 # reasoning_effort is optional: minimal, low, medium, high, xhigh or max. Leave it out to use the model's own default.
 # Higher effort is slower and costs more, and not every model supports it.
+# To give each player its own model or effort, add a second [[service]] with another name. It can use the same key_env.
 [[service]]
 name = "OpenAI"
 type = "openai"

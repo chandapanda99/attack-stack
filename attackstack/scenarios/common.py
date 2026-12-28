@@ -152,19 +152,27 @@ def change_address(has_reason: Callable[[NetWorld], bool]) -> Move:
         weight=lambda w: 7,
         why="They blocked my address, so I will connect through a different one.",
         next_step="Carry on from where I was stopped.",
+        guide=(
+            "Gets past a block on one address by connecting from another. It does not help against a server that "
+            "refuses every outside address, and each spare address can be used once."
+        ),
         lesson="Blocking one address stops only that address. Attackers often have several and simply switch.",
         prevention="Fix the weakness itself instead of only blocking addresses.",
     )
 
 
-def block_address(prompt: str, still_open: str) -> Move:
+def block_address(prompt: str, still_open: Callable[[NetWorld], str], limit: str = "") -> Move:
+    """`still_open` says what the block leaves open now, or nothing, going by what the defender knows.
+    `limit` adds to the guide what a block cannot do in this attack.
+    """
+
     def run(w: NetWorld, rng: random.Random) -> Result:
         addresses = sorted(w.to_block)
         w.firewall_denies.update(addresses)
         return Result(
             True,
             [Command(f"sudo ufw prepend deny from {a}", "Rule inserted", prompt) for a in addresses],
-            f"The firewall drops everything new from {join(addresses)}. {still_open}",
+            f"The firewall drops everything new from {join(addresses)}. {still_open(w)}".strip(),
         )
 
     def check(w: NetWorld, text: str) -> str | None:
@@ -184,6 +192,10 @@ def block_address(prompt: str, still_open: str) -> Move:
         weight=lambda w: 3,
         why="Blocking this address is the fastest way to interrupt the attack.",
         next_step="Fix the weakness before they return from somewhere else.",
+        guide=(
+            "Refuses new connections from the known attacking address. "
+            f"It fixes no weakness, and they may return from another. {limit}"
+        ).strip(),
         lesson="The firewall drops new connections from the address. It is quick, but the attacker can return from a different one.",
         prevention="Use the time a block buys you to fix the weakness itself.",
     )

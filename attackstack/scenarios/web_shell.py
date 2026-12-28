@@ -16,6 +16,7 @@ FIRST = "uploads/cv.php"
 SECOND = "theme/footer-old.php"
 ADMIN = "admin@web02:~$"
 
+SEARCH_SITE = Technique("T1594", "Search Victim-Owned Websites", "Reconnaissance")
 EXPLOIT = Technique("T1190", "Exploit Public-Facing Application", "Initial Access")
 WEB_SHELL = Technique("T1505.003", "Web Shell", "Persistence")
 UNIX_SHELL = Technique("T1059.004", "Unix Shell", "Execution")
@@ -213,13 +214,14 @@ ATTACKER_MOVES = (
         title="Look for an upload form",
         seconds=5,
         stage="probe",
-        technique=EXPLOIT,
+        technique=SEARCH_SITE,
         vulnerabilities=("open_form",),
         available=lambda w: w.can_connect() and not (w.form_found or w.form_closed),
         run=_find_form,
         weight=lambda w: 10,
         why="A careers page usually accepts files. That is a way to put something of mine on the server.",
         next_step="Try to upload a program instead of a CV.",
+        guide="Checks whether the careers page lets a visitor send a file. It looks like an ordinary visit.",
         lesson="An upload form lets a stranger place a file on the server. Everything depends on what happens to that file.",
         prevention="Ask people to sign in before they can upload, so uploads can be traced and limited.",
     ),
@@ -237,6 +239,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="The form asks for a CV, but it may not check what it gets.",
         next_step="Open the file and see whether the server runs it.",
+        guide=(
+            "Sends a program through the form instead of a CV. It fails if the form checks the kind of file or asks "
+            "visitors to sign in. The upload is logged."
+        ),
         lesson=(
             "The attacker sends a small PHP program that runs whatever command it is given. "
             "This is called a web shell. The form took it because it never checks the kind of file."
@@ -257,6 +263,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="If the server treats my file as part of the website, it will run it for me.",
         next_step="Read the website's settings for a password.",
+        guide=(
+            "Asks for the uploaded file to see whether the server runs it. If it does, commands can be sent through "
+            "it. It fails if the file is gone or the folder does not run programs."
+        ),
         lesson=(
             "The web server runs any PHP file it is asked for, even one from the upload folder. "
             "The attacker can now use the server through ordinary web requests."
@@ -277,6 +287,7 @@ ATTACKER_MOVES = (
         weight=lambda w: 7,
         why="The website has to know its database password, so it is probably written in a file.",
         next_step="Hide a second file, then copy the records.",
+        guide="Looks in the website's settings for the database password, which is needed to copy the records.",
         lesson="The attacker acts as the website, so they can read every file the website can read, including its settings.",
         prevention="Keep passwords in a secret store instead of a file inside the website.",
     ),
@@ -296,6 +307,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 7,
         why="Someone may find the first file. A second one, with a dull name, will keep the door open.",
         next_step="Copy the applicants' records.",
+        guide=(
+            "Puts a copy outside the upload folder, as a way back if the first file is found. It costs a turn, is not "
+            "needed to reach the records, and fails if the site's files are read-only."
+        ),
         lesson="The copy sits outside the upload folder and looks like an old part of the site, so cleaning up uploads misses it.",
         prevention="Do not let the website write to its own program files, and check them for changes.",
     ),
@@ -311,6 +326,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 10,
         why="They found my first file, but maybe not the copy.",
         next_step="Finish quickly, before they find this one too.",
+        guide=(
+            "Runs commands through the hidden copy instead. The copy does not depend on the upload folder, but it "
+            "fails if the defender has found it."
+        ),
         lesson="Deleting the file that was found is not enough. Attackers often leave more than one.",
         prevention="After a break-in, compare the whole site with a clean copy.",
     ),
@@ -328,6 +347,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 20 if w.copy_started else 7 if w.planted or w.plant_refused else 4,
         why="I have the database password and a way to run commands. That is all I need.",
         next_step="Leave with the records.",
+        guide=(
+            "Copies the records with the database password. On a slow connection it can take a second turn. It fails "
+            "if the password has been changed, and gains nothing if the records are encrypted."
+        ),
         lesson="With the website's own password, the attacker asks the database for a full copy and downloads it.",
         prevention="Encrypt personal details, and delete applications you no longer need.",
     ),
@@ -400,7 +423,8 @@ def _compare_site(w: CareersWorld, rng: random.Random) -> Result:
 def _delete_first(w: CareersWorld, rng: random.Random) -> Result:
     w.first_file = False
     w.found_files.discard(FIRST)
-    return Result(True, [_cmd(f"sudo rm {ROOT}/{FIRST}")], "The uploaded program is gone. The form would still accept another.")
+    summary = "The uploaded program is gone." + (" The form would still accept another." if w.form_open and w.any_file_type else "")
+    return Result(True, [_cmd(f"sudo rm {ROOT}/{FIRST}")], summary)
 
 
 def _delete_second(w: CareersWorld, rng: random.Random) -> Result:
@@ -483,6 +507,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 6 if not w.attack_seen else 2,
         why="The website log shows what visitors have been sending and opening.",
         next_step="Follow up on any file that does not belong.",
+        guide=(
+            "Shows visitors' requests since the last look, with their addresses. Uploads and repeated requests to a "
+            "PHP file stand out here."
+        ),
         lesson="A visitor who uploads a file and then keeps sending requests to that same file is almost certainly using a web shell.",
         prevention="Set up an alert for requests to programs inside the upload folder.",
     ),
@@ -497,6 +525,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 1 if "upload" in w.seen else 4,
         why="This folder should hold CVs and nothing else.",
         next_step="Delete anything that can run.",
+        guide="Shows whether there is a program among the uploads right now. It does not find copies elsewhere on the site.",
         lesson="Uploads come from strangers. A PHP file among them is a program somebody wants your server to run.",
         prevention="Scan the folder automatically, and store uploads where the web server cannot open them.",
     ),
@@ -511,6 +540,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 5 if w.attack_seen else 2,
         why="If someone controls the website, their commands run under its name.",
         next_step="Undo what those commands did.",
+        guide=(
+            "Shows the commands run under the website's account since the last look: whether someone controls it, what "
+            "they read and whether they copied a file."
+        ),
         lesson="A website answers requests. When its account starts a shell, copies files or dumps a database, someone else is driving.",
         prevention="Raise an alert whenever the web server's account starts a shell.",
     ),
@@ -525,10 +558,11 @@ DEFENDER_MOVES = (
         weight=lambda w: 0.5 if SECOND in w.found_files else 5,
         why="They may have left more than the file I know about.",
         next_step="Delete anything that is not ours.",
+        guide="Finds files outside the upload folder that do not belong to the site, such as a hidden copy.",
         lesson="Comparing every file with the original shows additions and changes that a quick look would miss.",
         prevention="Run this comparison automatically every few minutes.",
     ),
-    block_address(ADMIN, "Their files are still on the server."),
+    block_address(ADMIN, lambda w: "Their files are still on the server." if w.found_files else ""),
     Move(
         id="delete_upload",
         typed=("rm|mv|shred|unlink *uploads/cv.php",),
@@ -540,6 +574,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 4,
         why="This file is their remote control. It has to go now.",
         next_step="Look for copies, then fix the form.",
+        guide=(
+            "Removes the uploaded program, so no more commands can be sent through it. Another can be uploaded while "
+            "the form accepts programs, and a hidden copy would still work."
+        ),
         lesson="Deleting the web shell cuts the attacker off, unless they uploaded another or hid a copy.",
         prevention="Keep a copy of the file for the investigation, then fix the form that let it in.",
     ),
@@ -554,6 +592,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 10,
         why="As long as this copy exists, they can come back whenever they like.",
         next_step="Stop the website from changing its own files.",
+        guide=(
+            "Removes the copy hidden among the site's files. Someone who can still run commands could plant another "
+            "while those files can be changed."
+        ),
         lesson="This was the attacker's spare key. It would have survived every fix to the upload form.",
         prevention="Reinstall the site from a clean copy when you can. It is safer than hunting for single files.",
     ),
@@ -569,6 +611,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 3,
         why="Even if someone uploads a program, the server should never run it.",
         next_step="Fix the form too.",
+        guide=(
+            "Makes every program in the upload folder harmless, whether it is there now or arrives later. A copy "
+            "hidden elsewhere on the site still runs."
+        ),
         lesson="The web server now treats everything in the folder as plain text. An uploaded program becomes a harmless file.",
         prevention="Make this the default on every site that accepts files.",
     ),
@@ -584,6 +630,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 3,
         why="A CV form has no reason to accept programs.",
         next_step="Remove what was already uploaded.",
+        guide="Makes the form refuse new programs. A program that is already on the server keeps working.",
         lesson="The form checks the content of each file, not only its name. It stops new programs, but does not remove old ones.",
         prevention="Check file types on the server. A check in the visitor's browser is easy to skip.",
     ),
@@ -599,6 +646,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 1.5,
         why="Nobody should be able to put files on our server without saying who they are.",
         next_step="Check the files that came in before this.",
+        guide="Stops strangers from uploading anything. A program that is already on the server keeps working.",
         lesson="With an account behind each upload, a bad file can be traced, limited and removed.",
         prevention="Limit how many files each account can send.",
     ),
@@ -614,6 +662,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 5 if "config" in w.seen else 2,
         why="They could read every file of the website, so they probably have this password.",
         next_step="Make sure they have no other way in.",
+        guide=(
+            "Makes a stolen database password useless and keeps the new one out of the website's files. Without it the "
+            "records cannot be copied, even by someone who can still run commands."
+        ),
         lesson="A new password makes the stolen one useless. Keeping it out of the website's files protects the new one.",
         prevention="Keep passwords in a secret store, and change them on a schedule.",
     ),
@@ -629,6 +681,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 3 if "hide" in w.seen else 1.5,
         why="The website should serve its files, not change them.",
         next_step="Compare the site with a clean copy.",
+        guide=(
+            "Stops the website's account from adding or changing programs outside the upload folder. Copies that are "
+            "already there keep working."
+        ),
         lesson="The website can no longer add or change programs, so a copy cannot be hidden among them. Existing copies stay.",
         prevention="Publish changes with a separate account that the website cannot use.",
     ),
@@ -644,6 +700,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 1.2,
         why="If they do copy the records, the copy should be useless.",
         next_step="Go back to closing their way in.",
+        guide="Makes copied records unreadable, whichever way they are taken. It does not remove the attacker or close a way in.",
         lesson="The key is kept outside the database, so a stolen copy of the table cannot be read.",
         prevention="Encrypt personal details from the start, and delete what you no longer need.",
     ),
@@ -723,7 +780,7 @@ def situation(w: CareersWorld, side: Side) -> list[str]:
     if side == "defender":
         found = [
             ("upload" in w.seen, "Someone uploaded a program through the CV form."),
-            ("run" in w.seen, "Someone is running commands through the website."),
+            ("run" in w.seen, "Someone has been running commands through the website."),
             ("config" in w.seen, "The settings file with the database password was read."),
             (FIRST in w.found_files, f"There is an attacker's file at {ROOT}/{FIRST}."),
             (SECOND in w.found_files, f"There is an attacker's file at {ROOT}/{SECOND}."),

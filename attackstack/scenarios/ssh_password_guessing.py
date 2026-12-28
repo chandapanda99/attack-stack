@@ -33,10 +33,12 @@ OFFICE = "203.0.113.0/24"
 USER = "deploy"
 SECRET = "/srv/backups/customers.sql"
 KEY_LABEL = "attacker@kali"
+# Where the attacker's SSH client keeps its open connection, so that scp can share it.
+SOCKET = "~/.ssh/web01.sock"
 FAKE_KEY = f"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISIMULATED {KEY_LABEL}"
 HARDENING = "/etc/ssh/sshd_config.d/00-hardening.conf"
 
-SCAN = Technique("T1046", "Network Service Discovery", "Discovery")
+SCAN = Technique("T1595", "Active Scanning", "Reconnaissance")
 GUESS = Technique("T1110.001", "Password Guessing", "Credential Access")
 VALID_ACCOUNT = Technique("T1078.003", "Local Accounts", "Initial Access")
 SUDO = Technique("T1548.003", "Sudo and Sudo Caching", "Privilege Escalation")
@@ -260,31 +262,21 @@ def _steal(w: SshWorld, rng: random.Random) -> Result:
     return _copy_file(w, [], text)
 
 
-def _steal_with_password(w: SshWorld, rng: random.Random) -> Result:
-    """Copy the file through the deploy account, when no backdoor is available."""
-    stage = Command(f"install -m 644 {SECRET} /tmp/c.sql", "", "#")
-    text = f"scp {USER}@{TARGET}:/tmp/c.sql ."
+def _steal_in_session(w: SshWorld, rng: random.Random) -> Result:
+    """Copy the file over the connection that is already open, so blocks on new ones do not matter."""
+    session = w.attacker_session
+    if session is not None and session.login == "root":
+        return _copy_file(w, [], f"scp -o ControlPath={SOCKET} root@{TARGET}:{SECRET} .")
+    stage = f"install -m 644 {SECRET} /tmp/c.sql"
     if w.defender.secret_encrypted:
         w.attacker_knows.file_unreadable = True
         out = f"install: cannot stat '{SECRET}': No such file or directory"
         return Result(
             False,
-            [Command(stage.text, out, "#")],
+            [Command(stage, out, "#")],
             "Only an encrypted copy of the customer file is left.",
         )
-    if error := _blocked(w, "ssh"):
-        return Result(
-            False, [stage, Command(text, error)], "The copy was blocked before it started."
-        )
-    if not _password_works(w) or w.attacker_knows.password != _account(w).password:
-        w.attacker_knows.passwords_refused = True
-        error = f"{USER}@{TARGET}: Permission denied."
-        return Result(False, [stage, Command(text, error)], "The stolen password no longer works.")
-    w.log(
-        "ssh",
-        f"Accepted password for {USER} from {w.attacker.address} port {_port(rng)} ssh2",
-    )
-    return _copy_file(w, [stage], text)
+    return _copy_file(w, [Command(stage, "", "#")], f"scp -o ControlPath={SOCKET} {USER}@{TARGET}:/tmp/c.sql .")
 
 
 def _copy_file(w: SshWorld, before: list[Command], text: str) -> Result:
@@ -356,6 +348,7 @@ ATTACKER_MOVES = (
         weight=lambda w: 10,
         why="I need to know what this server offers before I can attack it.",
         next_step="If SSH is open, try to guess a password.",
+        guide="Shows which services answer this address. It needs no login and leaves one line in the server's log.",
         lesson=(
             "A scan knocks on the server's network ports to see which ones answer. "
             "An open SSH port tells the attacker there is a login to go after."
@@ -380,6 +373,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why=f"SSH accepts passwords, and {USER} is a common account name.",
         next_step="Log in as soon as a password works.",
+        guide=(
+            "Tries common passwords over SSH, which can take several rounds. Each round leaves failed logins in the "
+            "log. It fails if the server takes only keys, the account is locked or the password is not a common one."
+        ),
         lesson=(
             "The tool tries common passwords one after another. "
             "It works because the password is common and nothing limits the attempts."
@@ -404,6 +401,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="I have a working password. I should use it before anyone changes it.",
         next_step="Look for a way to become administrator.",
+        guide=(
+            "Opens a session with the password that was found, as long as the server still accepts it. It looks like a "
+            "normal login, but the log shows the address."
+        ),
         lesson=(
             "To the server this looks like a normal login, because the password is right. "
             "That makes it harder to spot than the guessing."
@@ -427,6 +428,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why=f"{USER} is an ordinary account. I need to see what it may run as root.",
         next_step="Use any unsafe rule to become root.",
+        guide=(
+            "Lists what this account may run as administrator. It changes nothing, and any unsafe rule it finds is a "
+            "way to become root."
+        ),
         lesson=(
             "sudo lets chosen users run chosen programs as administrator. "
             "Listing those rules shows the attacker whether one of them can be abused."
@@ -452,6 +457,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 10,
         why="find can start other programs, so running it as root gives me a root shell.",
         next_step="Plant a key so I can come back even if the password changes.",
+        guide=(
+            "Uses the rule for find to open a root shell, which can read every file. It leaves a line in the "
+            "administrator log and fails if the rule has been removed."
+        ),
         lesson=(
             "find can run another program for every file it finds. "
             "Started as root, it can open a shell that also has root's powers."
@@ -472,6 +481,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 8,
         why="If I am thrown out, my own key will let me straight back in as root.",
         next_step="Copy the customer file.",
+        guide=(
+            "Adds a key that opens the root account. It survives a new password or a locked account, but not the key "
+            "being deleted or root logins being turned off. The customer file can then be copied with the key alone."
+        ),
         lesson=(
             "SSH lets in anyone whose key is listed in the account's authorized_keys file. "
             "Adding a key there is a quiet way back in that survives a password change."
@@ -490,6 +503,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 3,
         why="They closed my session, but my key may still be there.",
         next_step="Copy the customer file before they find the key.",
+        guide=(
+            "Logs in as root with the planted key, if the key still works and this address is not blocked. Copying the "
+            "file with the key does not need this step."
+        ),
         lesson=(
             "Closing the attacker's session was not enough. "
             "The planted key still opens the root account."
@@ -510,6 +527,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 8,
         why="My key gives me root over SSH, which is all scp needs to copy the file.",
         next_step="Leave with the file.",
+        guide=(
+            "Copies the file in one step with the planted key, even without an open session. It fails if the key no "
+            "longer works or this address is blocked, and gains nothing if the file has been encrypted."
+        ),
         lesson=(
             "scp copies files over SSH. With a root key, the attacker can read "
             "and take any file on the server."
@@ -517,30 +538,29 @@ ATTACKER_MOVES = (
         prevention="Encrypt backups and keep them on a different machine.",
     ),
     Move(
-        id="steal_with_password",
-        typed=(f"scp|rsync|sftp *{USER}@{TARGET}:*", "install|cp *customers.sql"),
+        id="steal_in_session",
+        typed=(f"scp|rsync|sftp *{USER}@{TARGET}:*", f"scp|rsync|sftp -o *@{TARGET}:*", "install|cp *customers.sql"),
         side="attacker",
-        title="Copy the file through the deploy account",
+        title="Copy the file through the open session",
         seconds=14,
         stage="steal",
         technique=LOCAL_DATA,
         vulnerabilities=("plain_backup",),
-        available=lambda w: (
-            _is_root(w)
-            and w.attacker_session is not None
-            and w.attacker_session.login == USER
-            and _can_try_passwords(w)
-            and not w.attacker_knows.file_unreadable
-        ),
-        run=_steal_with_password,
+        available=lambda w: _is_root(w) and not w.attacker_knows.file_unreadable,
+        run=_steal_in_session,
         weight=lambda w: 5,
-        why="I am root now. I can put the file where the deploy account can fetch it.",
+        why="I am root in a session that is still open. The file can leave through that same connection.",
         next_step="Leave with the file.",
-        lesson=(
-            "As root, the attacker makes a readable copy of the file, "
-            "then downloads it with the password that already works."
+        guide=(
+            "As root, copies the file over the connection that is already open. It needs no planted key, and it still "
+            "works when this address is blocked at the firewall or passwords are turned off. It gains nothing if the "
+            "file has been encrypted."
         ),
-        prevention="Encrypt backups and keep them on a different machine.",
+        lesson=(
+            "scp can share an SSH connection that is already open. No new login takes place, "
+            "so rules that only stop new connections do not get in the way."
+        ),
+        prevention="Close the attacker's open sessions as well as their way in, and encrypt backups.",
     ),
     Move(
         id="change_address",
@@ -554,6 +574,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 7,
         why="They blocked my address, so I will connect through a different one.",
         next_step="Carry on from where I was stopped.",
+        guide=(
+            "Gets past a block on one address by connecting from another. It does not help if the server refuses every "
+            "outside address, and each spare address can be used once."
+        ),
         lesson=(
             "Blocking one address stops only that address. "
             "Attackers often have several and simply switch."
@@ -809,9 +833,13 @@ DEFENDER_MOVES = (
         seconds=10,
         available=lambda w: True,
         run=_read_ssh_log,
-        weight=lambda w: 5 if not w.defender_knows.attack_seen else 4,
+        weight=lambda w: 5 if not w.defender_knows.attack_seen else 2,
         why="The login log shows who has been trying to get in.",
         next_step="Block or lock out anyone who should not be there.",
+        guide=(
+            "Shows login attempts since the last look: failures, successes and their addresses. It does not show "
+            "whether a session is still open."
+        ),
         lesson=(
             "Every SSH attempt leaves a line in the log. Many failures from one address "
             "mean guessing. A success straight after them means it worked."
@@ -826,11 +854,13 @@ DEFENDER_MOVES = (
         seconds=5,
         available=lambda w: True,
         run=_list_sessions,
-        weight=lambda w: (
-            5 if w.defender_knows.accepted_logins_from - w.defender_knows.blocked else 4
-        ),
+        weight=lambda w: 4 if not w.defender_knows.attack_seen else 2,
         why="If the attacker is inside right now, I want to see the session.",
         next_step="Close any session that does not belong.",
+        guide=(
+            "Shows every session open right now, and where it comes from. Sessions stay open when passwords are turned "
+            "off or an address is blocked at the firewall."
+        ),
         lesson="who lists every open session, with the address each one came from.",
         prevention="Get an alert when an account logs in from an address it has never used.",
     ),
@@ -845,6 +875,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 0 if w.defender_knows.root_shell_seen else 4,
         why="Someone got in. I need to know whether they became administrator.",
         next_step="If they did, look for anything they left behind.",
+        guide=(
+            "Shows what has been run as administrator, and so whether an intruder became root. Someone who had root "
+            "may have left a key behind."
+        ),
         lesson=(
             "sudo records each command it runs. A find command that starts a shell is a "
             "clear sign of someone turning a normal account into an administrator."
@@ -864,6 +898,7 @@ DEFENDER_MOVES = (
         ),
         why="Attackers who reach root often leave a key so they can return.",
         next_step="Remove any key nobody recognizes.",
+        guide="Lists the keys that open the root account. An unknown key is a way back in that no password change will close.",
         lesson=(
             "The authorized_keys file lists every key that can open the account. "
             "An unknown key there is a backdoor."
@@ -882,6 +917,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 3,
         why="This address is attacking us. Banning it is the fastest way to interrupt it.",
         next_step="Fix the weakness before they return from somewhere else.",
+        guide=(
+            "Stops all SSH traffic from the known attacking address, including a session it has open. It fixes no "
+            "weakness, and the attacker may return from another address."
+        ),
         lesson=(
             "Fail2Ban refuses SSH traffic from the banned address. It is quick, "
             "but the attacker can return from a different one."
@@ -900,6 +939,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 2,
         why="The firewall can drop everything from this address, not only SSH.",
         next_step="Check whether the attacker still has a session open.",
+        guide=(
+            "Drops new connections from the known attacking address. A session that is already open carries on. It "
+            "fixes no weakness, and the attacker may return from another address."
+        ),
         lesson=(
             "The firewall drops new connections from the address. A session that is "
             "already open carries on, because it was allowed before the rule existed."
@@ -918,6 +961,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 1.2 if w.defender_knows.accepted_logins_from else 0.6,
         why="Without password logins there is nothing left to guess.",
         next_step="Check whether anyone got in before this change.",
+        guide=(
+            "Makes guessed and stolen passwords useless from every address. It does not stop a planted "
+            "key or close open sessions, and someone who is root in an open session can still take the file."
+        ),
         lesson=(
             "With passwords off, SSH accepts only keys, which cannot be guessed. "
             "People who are already logged in stay logged in."
@@ -936,6 +983,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 1.2 if w.defender_knows.accepted_logins_from else 0.3,
         why="Nobody outside the office needs SSH on this server.",
         next_step="Close anything the attacker already has open.",
+        guide=(
+            "Refuses new SSH connections from every outside address, so neither a stolen password nor a planted key "
+            "can be used from there. It does not close open sessions, and someone who is root in one can still take the file."
+        ),
         lesson=(
             "The firewall now accepts SSH only from the office network. Changing address "
             "no longer helps the attacker, but open sessions carry on."
@@ -951,9 +1002,13 @@ DEFENDER_MOVES = (
         vulnerabilities=("weak_password",),
         available=lambda w: bool(w.defender_knows.accepted_logins_from) and not _account(w).locked,
         run=_lock_account,
-        weight=lambda w: 1,
+        weight=lambda w: 4 if USER in w.defender_knows.sessions else 1,
         why=f"The {USER} account is in the wrong hands, so nobody should be able to use it.",
         next_step="Find out what they did while they were inside.",
+        guide=(
+            "Stops this account's password and closes its open sessions, including a root shell opened inside one. A "
+            "key planted on the root account still works."
+        ),
         lesson=(
             "Locking stops the password from working, and closing the sessions throws the "
             "attacker out. A planted key on another account would still work."
@@ -974,6 +1029,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 5,
         why="This rule is how they became root. It has to go.",
         next_step="Look for a backdoor, because they had full control.",
+        guide=(
+            "Takes away the rule that gives root, and closes the account's sessions. It does not undo what was already "
+            "done as root, such as a planted key."
+        ),
         lesson=(
             "Without the rule, the account cannot become root. Closing the session also "
             "closes the root shell that was opened inside it."
@@ -991,6 +1050,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 10,
         why="As long as this key is here, they can walk back in as root.",
         next_step="Stop root logins over SSH completely.",
+        guide="Deletes the unknown key and closes root's sessions. Someone who becomes root again could add another.",
         lesson=(
             "Deleting the key closes the backdoor, and closing root's sessions removes "
             "anyone who already used it."
@@ -1012,6 +1072,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 4,
         why="Nobody should log in as root directly, whatever key they have.",
         next_step="Protect the data itself.",
+        guide=(
+            "Refuses root over SSH, whatever key is used, so a planted key stops working even before it is deleted. "
+            "Open sessions stay open."
+        ),
         lesson=(
             "SSH now refuses root, even with a valid key. "
             "A planted key becomes useless, though it should still be deleted."
@@ -1032,6 +1096,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 1.5 if w.defender_knows.root_shell_seen else 0.5,
         why="If they do reach the file, it should be useless to them.",
         next_step="Go back to removing the attacker.",
+        guide=(
+            "Makes the customer file useless to a thief, even one who is still inside. It does not remove the attacker "
+            "or close a way in."
+        ),
         lesson=(
             "An encrypted file cannot be read without its passphrase, "
             "so stealing it gains the attacker nothing."
@@ -1208,7 +1276,8 @@ SCENARIO = Scenario(
     asset="Customer file",
     attacker_brief=(
         f"Your target is a Linux web server at {TARGET}. It may accept logins over SSH. "
-        f"{USER} is a common account name. The customer file is {SECRET}."
+        f"{USER} is a common account name. The customer file is {SECRET}. "
+        f"Your SSH client keeps an open connection at {SOCKET}, which scp can share with -o ControlPath."
     ),
     defender_brief=(
         f"You look after web01, a Linux web server. Staff log in over SSH from the office network, {OFFICE}, "

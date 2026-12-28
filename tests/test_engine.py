@@ -90,6 +90,30 @@ def test_turning_off_root_logins_makes_the_planted_key_useless():
     assert KEY_LABEL in run.world.defender.root_keys
 
 
+@pytest.mark.parametrize("defense", ["office_only", "keys_only", "firewall_block"])
+def test_an_open_root_session_can_still_take_the_file(defense):
+    run = start()
+    play(run, *ROOT, defense)
+    logins = len(run.world.defender.logs)
+    assert play(run, "steal_in_session").worked
+    assert run.outcome == "attacker"
+    assert len(run.world.defender.logs) == logins, "sharing a connection is not a new login"
+
+
+@pytest.mark.parametrize("defense", ["lock_account", "ban_address"])
+def test_closing_the_session_stops_the_theft_through_it(defense):
+    run = start()
+    play(run, *ROOT, defense)
+    assert "steal_in_session" not in {m.id for m in run.options()}
+
+
+def test_a_session_opened_with_the_planted_key_can_take_the_file_too():
+    run = start()
+    play(run, *ROOT, "read_sudo_log", "plant_key", "lock_account", "use_backdoor", "office_only")
+    assert not run.world.defender.open_to_everyone()
+    assert play(run, "steal_in_session").worked
+
+
 def test_encrypting_the_backup_stops_the_theft():
     run = start()
     play(run, *ROOT, "read_ssh_log", "plant_key", "encrypt_backup")

@@ -62,8 +62,8 @@
     --problem-ground: #3a2a0c;
 
     /* The app's own controls. Violet is red and blue together, so it takes neither side. */
-    --accent: #c3a6ff;
-    --accent-strong: #dccbff;
+    --accent: #b478ff;
+    --accent-strong: #c8aaff;
     --on-accent: #1a0f38;
 
     /* The red and blue teams. The plain colors are for shapes and lines, and the text ones are light enough to read. */

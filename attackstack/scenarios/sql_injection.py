@@ -255,6 +255,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 10,
         why="A search box usually asks a database. One stray quote mark will show whether it is safe.",
         next_step="If the page breaks, use the search box to query the database.",
+        guide=(
+            "Sends one stray quote mark to see whether the page passes text to the database. It leaves a single odd "
+            "line in the web log."
+        ),
         lesson=(
             "A quote mark has a special meaning in a database query. If typing one breaks the page, "
             "the site is mixing what visitors type into its own commands."
@@ -273,6 +277,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="The errors are hidden, but I can ask the database to pause and time the answer.",
         next_step="If it pauses, list the tables.",
+        guide=(
+            "Asks the database to pause and times the answer, which can reveal an unsafe query even when errors are "
+            "hidden. The request is easy to recognize as an attack in the log."
+        ),
         lesson="Hiding errors does not close the hole. A delay in the answer shows that the database still obeys the visitor.",
         prevention="Fix the query itself. Hiding its errors only slows an attacker down.",
     ),
@@ -290,6 +298,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="The search box runs what I type. First I need to know what the database holds.",
         next_step="Read the table with staff logins.",
+        guide=(
+            "Uses the search box to list the database's tables, which later queries need. It leaves clear signs in the "
+            "web and database logs. A web filter may refuse it, and a fixed query stops it."
+        ),
         lesson=(
             "This is SQL injection. The site glues the visitor's text into its query, "
             "so the attacker can finish that query and add one of their own."
@@ -308,6 +320,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 8,
         why="A filter is looking for familiar attack text. I can write the same thing differently.",
         next_step="Go on reading the database.",
+        guide=(
+            "Rewrites the attack so it no longer matches the filter's patterns. It cannot help if the query itself has "
+            "been fixed."
+        ),
         lesson="A web filter compares requests with known patterns. The same attack written differently can slip past it.",
         prevention="Treat a web filter as extra protection, never as the fix.",
     ),
@@ -325,6 +341,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 8,
         why="Staff logins open the admin page, which can do far more than the search box.",
         next_step="Crack the password offline.",
+        guide=(
+            "Reads the staff logins through the search box, with each password in scrambled form. A cracked login "
+            "would work even after the search box is fixed."
+        ),
         lesson=(
             "The website needs only the products, but its database account can read every table. "
             "That turns one weak search box into access to everything."
@@ -345,6 +365,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why="MD5 is fast to compute, so I can try a whole word list on my own machine.",
         next_step="Sign in to the admin page.",
+        guide=(
+            "Tests word lists against the stolen hash on the attacker's own machine, where the shop can neither see "
+            "nor block it. A fast hash may take several lists. A slow one, such as Argon2id, is not worth trying."
+        ),
         lesson=(
             "Sites store a scrambled form of each password, called a hash. MD5 is an old, fast kind, "
             "so an attacker can test billions of guesses without touching the site again."
@@ -365,6 +389,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 9,
         why=f"I have {STAFF}'s password, and the admin page is open to the internet.",
         next_step="Export the customer records.",
+        guide=(
+            "Uses the cracked password on the admin page. It fails if the password has been changed or the page "
+            "answers only the office."
+        ),
         lesson="The admin page accepts a correct password from anywhere, so to the shop this looks like a member of staff.",
         prevention="Open the admin page only to the office, and ask for a second factor.",
     ),
@@ -382,6 +410,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 10,
         why="The admin page has an export button. It will hand me everything at once.",
         next_step="Leave with the records.",
+        guide=(
+            "Downloads every customer record in one step while the admin session lasts. It fails if the session was "
+            "ended or the page was closed to outsiders, and gains nothing if the records are encrypted."
+        ),
         lesson="The export is an ordinary feature. Signed in as staff, the attacker simply uses it.",
         prevention="Encrypt sensitive columns, and raise an alert when someone exports a whole table.",
     ),
@@ -399,6 +431,10 @@ ATTACKER_MOVES = (
         weight=lambda w: 20 if w.dump_started else 6 if w.admin_refused or w.password_refused else 1.5,
         why="The search box can read the customer table too. It is slower, but it needs no login.",
         next_step="Keep going until I have every record.",
+        guide=(
+            "Reads the customer table through the search box. It takes two turns and leaves many log lines, but needs "
+            "no staff login. It fails if the query is fixed or the website's database account has been limited."
+        ),
         lesson="The attacker reads the table through the search results, a piece at a time. It leaves many lines in the logs.",
         prevention="Fix the query, and limit what the website's database account can read.",
     ),
@@ -429,8 +465,10 @@ def _read_web_log(w: ShopWorld, rng: random.Random) -> Result:
 
 def _read_db_log(w: ShopWorld, rng: random.Random) -> Result:
     new = w.read_log("db")
-    if any(e.stage == "staff" for e in new):
-        summary = "The website asked for staff logins or customer records, which the search box never needs."
+    asked = {"staff logins": "FROM+staff", "customer records": "FROM+customers"}
+    read = [name for name, text in asked.items() if any(text in e.text for e in new)]
+    if read:
+        summary = f"The website asked for {' and '.join(read)}, which the search box never needs."
     elif new:
         summary = "The website sent a query that lists every table. No page does that."
     else:
@@ -456,7 +494,8 @@ def _list_admins(w: ShopWorld, rng: random.Random) -> Result:
 def _end_admin_sessions(w: ShopWorld, rng: random.Random) -> Result:
     w.admin_session = False
     text = 'sudo mysql shop -e "DELETE FROM admin_sessions"'
-    return Result(True, [_cmd(text, "Query OK")], "Everyone is signed out of the admin page. The password still works.")
+    summary = "Everyone is signed out of the admin page." + (" The password still works." if w.weak_hashes else "")
+    return Result(True, [_cmd(text, "Query OK")], summary)
 
 
 def _turn_on_filter(w: ShopWorld, rng: random.Random) -> Result:
@@ -553,6 +592,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 7 if not w.attack_seen else 2,
         why="The website log shows what visitors have been asking for.",
         next_step="Work out what any strange request was after.",
+        guide=(
+            "Shows visitors' requests since the last look, with their addresses. It shows what was tried, not what the "
+            "database gave away."
+        ),
         lesson="Every request leaves a line. Database words such as UNION and SELECT in a search are a clear sign of injection.",
         prevention="Set up an alert for database words in web requests.",
     ),
@@ -567,6 +610,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 0.5 if not w.query_unsafe else 5,
         why="The database log shows which tables were really read.",
         next_step="Protect whatever they reached.",
+        guide=(
+            "Shows the queries the website really ran since the last look. This is how to learn whether staff logins "
+            "or customer records were read."
+        ),
         lesson="The web log shows what was tried. The database log shows what was actually run, and which tables it touched.",
         prevention="Raise an alert when the website's account reads a table it does not normally use.",
     ),
@@ -581,10 +628,11 @@ DEFENDER_MOVES = (
         weight=lambda w: 5 if "staff" in w.seen and "admin" not in w.seen else 2,
         why="If they have a staff login, they may be on the admin page right now.",
         next_step="Sign out anyone who does not belong.",
+        guide="Shows who is signed in to the admin page right now, and from where.",
         lesson="Each signed-in browser has a session, with the address it came from. Staff sign in from the office.",
         prevention="Tell staff by email whenever their account signs in from a new address.",
     ),
-    block_address(ADMIN, "The hole in the search box is still there."),
+    block_address(ADMIN, lambda w: "The hole in the search box is still there." if w.query_unsafe else ""),
     Move(
         id="turn_on_filter",
         typed=("sed|echo|printf|tee ~*secruleengine*on*",),
@@ -596,6 +644,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 2 if w.query_unsafe else 0.2,
         why="The filter can refuse these requests while I work on the real fix.",
         next_step="Fix the search query.",
+        guide=(
+            "Refuses requests that match known attack patterns. It buys time, but a disguised attack can get through, "
+            "and it does nothing about a stolen staff login."
+        ),
         lesson="A web application firewall refuses requests that match known attacks. A disguised attack can still get through.",
         prevention="Keep the filter on, but fix the code as well.",
     ),
@@ -611,6 +663,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 1.5,
         why="Our error pages are explaining the database to strangers.",
         next_step="Fix the query that caused the error.",
+        guide=(
+            "Stops error pages from explaining the database to visitors. It does not close the hole or stop someone who "
+            "has already found it, but shown errors are a weakness of their own, so fix them before you finish."
+        ),
         lesson="Detailed errors help an attacker write a working query. Hiding them slows the attack but does not stop it.",
         prevention="Turn detailed errors off on every public site from the first day.",
     ),
@@ -626,6 +682,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 9,
         why="As long as the query is built from raw text, they can come back at any time.",
         next_step="Check what they already took.",
+        guide=(
+            "Ends injection through the search box, from every address. It does not make staff logins that were "
+            "already read useless."
+        ),
         lesson=(
             "A prepared statement sends the query and the visitor's text separately. "
             "The database can then never mistake the text for a command."
@@ -644,6 +704,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 6 if "staff" in w.seen else 2.5,
         why="The search box needs products. It has no business reading staff or customers.",
         next_step="Fix the query as well.",
+        guide=(
+            "Lets the website read only the product table, so injection reaches no logins or customer records even "
+            "while the query is unsafe. It does not affect logins that were already read."
+        ),
         lesson="With fewer rights, the same injection reaches only the product list, which is public anyway.",
         prevention="Start every new account with no rights, and add only what it needs.",
     ),
@@ -658,6 +722,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 1,
         why="This throws them out of the admin page at once.",
         next_step="Change the passwords before they sign in again.",
+        guide=(
+            "Signs everyone out of the admin page. A stolen password still works, so the attacker can sign straight "
+            "back in. Resetting the passwords also signs everyone out."
+        ),
         lesson="Ending a session signs the attacker out, but they still know the password and can sign straight back in.",
         prevention="Change the password whenever you end a stolen session.",
     ),
@@ -673,6 +741,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 9,
         why="They have read the staff table, so every password in it must be treated as known.",
         next_step="Close the admin page to outsiders.",
+        guide=(
+            "Makes stolen staff logins and hashes useless, signs everyone out and stores the new passwords with a slow "
+            "hash. It does not stop injection."
+        ),
         lesson="New passwords make the stolen ones useless, and Argon2id makes the next stolen copy very slow to crack.",
         prevention="Use a slow hash and a second factor for every staff account.",
     ),
@@ -688,6 +760,10 @@ DEFENDER_MOVES = (
         weight=lambda w: 9 if "admin" in w.seen else 5,
         why="Nobody outside the office needs the admin page.",
         next_step="Make sure the search box is fixed too.",
+        guide=(
+            "Closes the admin page to every outside address, even with a correct password or an open session. It does "
+            "not stop injection through the search box."
+        ),
         lesson="A correct password is no longer enough, because the page does not answer outsiders at all.",
         prevention="Never publish an admin page to the whole internet.",
     ),
@@ -703,6 +779,7 @@ DEFENDER_MOVES = (
         weight=lambda w: 3,
         why="If they do copy the records, the copy should be useless.",
         next_step="Go back to closing their way in.",
+        guide="Makes copied records unreadable, whichever way they are taken. It does not remove the attacker or close a way in.",
         lesson="The key is kept outside the database, so a stolen copy of the table cannot be read.",
         prevention="Encrypt sensitive columns from the start, and do not keep card numbers you do not need.",
     ),
@@ -783,7 +860,7 @@ DECOYS = (
 def situation(w: ShopWorld, side: Side) -> list[str]:
     if side == "defender":
         found = [
-            ("inject" in w.seen, "Someone is sending database commands through the search box."),
+            ("inject" in w.seen, "Someone has been sending database commands through the search box."),
             ("staff" in w.seen, "The staff or customer table was read."),
             ("admin" in w.seen, "An outsider has used the admin page."),
             (not w.query_unsafe, "The search query is fixed."),

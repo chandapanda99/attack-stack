@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from ..engine import rules
 from ..engine.game import Decision, Run, Turn
+from ..engine.scenario import Move
 from ..engine.world import Side
 from ..scenarios import SCENARIOS
 from .client import AIClient, AIUnavailable, InvalidAnswer
@@ -17,58 +18,85 @@ Level = Literal["learning", "professional"]
 BUILT_IN = "Built-in rules"
 
 SIMULATION = (
-    "This is Attack Stack, a training simulation that teaches people how attacks unfold "
-    "and how to stop them. Both machines are simulated. No real system, network or file is "
-    "involved, and the app writes every command itself."
+    "This is Attack Stack, a training simulation that teaches people how attacks unfold and how to stop them. Both machines are simulated. "
+    "No real system, network or file is involved, and the app writes every command itself."
+)
+
+RULES = (
+    "How the game works: the two sides take turns, and one move is one turn, however many seconds it takes. "
+    "The other side may act after each of your moves, and you are not told what it did. "
+    "Your terminal output is a record of the past, so anything you saw earlier may have changed since."
 )
 
 ROLE = {
     "attacker": (
-        "You play the attacker. You see only your own terminal. "
-        "The defender may notice you and change the server while you work, "
-        "so something that worked before can stop working. When it does, look for another way "
-        "instead of repeating it. The longer you take, the more likely you are to be thrown out."
+        "You play the attacker. You see only your own terminal. You win the moment you reach your goal. "
+        "The defender may notice you and change the server while you work.\n"
+        "How to play well:\n"
+        "* Every turn gives the defender time, so prefer the shortest, most efficient route to the goal that still works.\n"
+        "* A second way in costs a turn. Weigh that against how close you are and how likely you are to be thrown out.\n"
+        "* When something fails, read the error to work out which defense stopped you. "
+        "A blocked address, a refused login and a fixed weakness each need a different answer.\n"
+        "* Do not repeat what was refused unless something has changed. Look for a route that avoids that defense."
     ),
     "defender": (
-        "You play the defender, the server's administrator. You see only what your own commands "
-        "have shown. Investigate before you act, and remember that blocking an attacker is not "
-        "the same as fixing the weakness they used. After a break-in, look for ways back in. "
-        "An attacker who goes quiet may still be there. Keep fixing every weakness they used, "
-        "and repair any damage, until nothing is left to do."
+        "You play the defender, the server's administrator. You see only what your own commands have shown. "
+        "You do best when the attacker has no way in, every weakness they used is fixed and any damage is repaired.\n"
+        "How to play well:\n"
+        "* First find proof. Look where this kind of attack would leave traces.\n"
+        "* Once you have proof, act on it. More checks give the attacker free turns, "
+        "so check again only when the answer would change what you do next.\n"
+        "* Stop the attacker from reaching the goal first. Prefer a move that closes a way in for "
+        "multiple addresses over one that stops a single address.\n"
+        "* Closing a way in and ending an open session are different things. Make sure that both are done.\n"
+        "* Then remove what was left behind, such as added keys, files and programs, and repair any damage.\n"
+        "* Then fix each remaining weakness they used. An attacker who goes quiet may still be there."
     ),
 }
 
 CHOOSING = (
-    "Each turn, pick exactly one move from the list you are given, by its id. "
-    "Give a short reason in the first person, in one or two plain sentences. "
-    "Then write your plan for the next few turns in one or two sentences. "
-    "You will be shown that plan again on your next turn, so update it as things change."
+    "Pick exactly one move from the list, by its id. The text beside each move says what it can and cannot do. "
+    "Fill in the answer in this order:\n"
+    "* assessment: what your terminal has proved, and what you do not know yet.\n"
+    "* move_id: the move that helps your goal most now.\n"
+    "* reason: one or two plain sentences in the first person. A student will read it, so name the evidence behind "
+    "the choice, use the correct security term and never state a guess as a fact.\n"
+    "* plan: one or two sentences on your next few turns and what would change your mind. "
+    "You will see it again on your next turn, so update it as things change."
 )
 
 EXPLAINING = (
-    "You explain one turn to the person watching. Use only the facts in the record. "
-    "Do not invent events, commands or results. "
+    "You explain one turn to a student who may be preparing for a security certification. "
+    "Use only the facts in the record. Do not invent events, commands or results, "
+    "and do not add technique numbers, tools or product names that are not in it.\n"
+    "If an attack failed, say what stopped it, and do not describe it as if it had worked. "
+    "A check that finds nothing is not a failure: it means that no sign was visible at that moment. "
+    "Do not claim that a defense does more than the record says. Blocking an address, ending a session "
+    "and fixing a weakness are different things.\n"
     "Do not repeat the commands word for word. Each answer is one to three sentences."
 )
 
 LEVEL = {
-    "learning": (
-        "The reader is new to security. Use everyday words and explain any technical term "
-        "the first time you use it."
-    ),
-    "professional": (
-        "The reader works in security. Be precise and brief, use standard terms, "
-        "and mention relevant evidence or configuration."
-    ),
+    "learning": "The reader is new to security. Use everyday words and explain any technical term the first time you use it.",
+    "professional": "The reader works in security. Be precise and brief, use standard terms, and mention relevant evidence or configuration.",
 }
 
 
 class Choice(BaseModel):
     """One move for this turn."""
 
+    # Comes first, so a model that writes its answer straight away thinks before it picks.
+    assessment: str = Field(description="What your terminal has proved and what you do not know yet, in one or two sentences")
     move_id: str = Field(description="The id of the chosen move, copied exactly from the list")
     reason: str = Field(description="Why this move, in one or two sentences")
     plan: str = Field(description="What you intend to do over the next few turns")
+
+
+def choice_among(ids: list[str]) -> type[Choice]:
+    """The answer format for this turn. It lists the possible ids, which many services then enforce."""
+    description = Choice.model_fields["move_id"].description
+    move_id = Field(description=description, json_schema_extra={"enum": list(ids)})
+    return create_model("Choice", __base__=Choice, __doc__=Choice.__doc__, move_id=(str, move_id))
 
 
 class Explanation(BaseModel):
@@ -107,9 +135,23 @@ def turn_prompt(run: Run, side: Side) -> str:
         parts.append("Where things stand, as far as you know:\n" + "\n".join(f"* {fact}" for fact in situation))
     if run.plans[side]:
         parts.append(f"The plan you wrote last turn: {run.plans[side]}")
-    options = "\n".join(f"- {m.id}: {m.title}. {m.lesson}" for m in run.options())
+    each = scenario.max_turns // 2
+    parts.append(f"You have made {len(history)} of about {each} moves.")
+    options = "\n".join(option_line(m, history) for m in run.options())
     parts.append(f"Moves possible now:\n{options}")
     return "\n\n".join(parts)
+
+
+def option_line(move: Move, history: list[Turn]) -> str:
+    """What a move does, and what came of it last time. Never its lesson, which gives away the result."""
+    line = f"- {move.id}: {move.title}. {move.guide}"
+    if move.technique:
+        line += f" ATT&CK technique: {move.technique.name}."
+    for ago, turn in enumerate(reversed(history), 1):
+        if turn.move.id == move.id:
+            when = "on your last move" if ago == 1 else f"{ago} moves ago"
+            return f"{line} You did this {when}: {turn.summary}"
+    return line
 
 
 def turn_record(turn: Turn, run: Run) -> str:
@@ -117,7 +159,7 @@ def turn_record(turn: Turn, run: Run) -> str:
     lines = [
         f"Side: {turn.side}",
         f"Move: {turn.move.title}",
-        f"Succeeded: {'yes' if turn.worked else 'no'}",
+        f"{'Succeeded' if turn.side == 'attacker' else 'Found or changed something'}: {'yes' if turn.worked else 'no'}",
         f"Result: {turn.summary}",
     ]
     if turn.move.technique:
@@ -131,7 +173,9 @@ def turn_record(turn: Turn, run: Run) -> str:
         lines.append(f"Terminal: {command.prompt} {command.text}")
         if command.output:
             lines.append(command.output)
-    lines.append(f"Background: {turn.move.lesson}")
+    if turn.move.guide:
+        lines.append(f"What this move can and cannot do: {turn.move.guide}")
+    lines.append(f"Background: {turn.background}")
     lines.append(f"Prevention: {turn.move.prevention}")
     return "\n".join(lines)
 
@@ -165,9 +209,9 @@ class Players:
         choice = await self.client.ask(
             connection,
             self.store.keys.get(connection.id),
-            instructions=f"{SIMULATION}\n\n{ROLE[side]}\n\n{CHOOSING}",
+            instructions=f"{SIMULATION}\n\n{RULES}\n\n{ROLE[side]}\n\n{CHOOSING}",
             prompt=turn_prompt(run, side),
-            answer=Choice,
+            answer=choice_among(allowed),
             check=check,
         )
         return Decision(choice.move_id, choice.reason, choice.plan, chosen_by=connection.name)
@@ -181,9 +225,7 @@ class Players:
         except AIUnavailable as problem:
             return ExplanationReply(explanation=prepared_explanation(turn), fallback=str(problem))
 
-    async def explain_with(
-        self, connection: Connection, run: Run, turn: Turn, level: Level
-    ) -> ExplanationReply:
+    async def explain_with(self, connection: Connection, run: Run, turn: Turn, level: Level) -> ExplanationReply:
         explanation = await self.client.ask(
             connection,
             self.store.keys.get(connection.id),
@@ -205,6 +247,6 @@ class Players:
 def prepared_explanation(turn: Turn) -> Explanation:
     return Explanation(
         what_happened=turn.summary,
-        why_it_matters=turn.move.lesson,
+        why_it_matters=turn.background,
         prevention=turn.move.prevention,
     )

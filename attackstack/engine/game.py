@@ -42,6 +42,13 @@ class Turn:
     exploited: list[str]
     fixed: list[str]
 
+    @property
+    def background(self) -> str:
+        """Teaching text that fits what happened. The lesson of an attack assumes that it worked."""
+        if self.side == "attacker" and not self.worked:
+            return self.move.guide or self.move.lesson
+        return self.move.lesson
+
 
 @dataclass
 class Run:

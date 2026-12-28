@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -14,6 +14,9 @@ from keyring.backends import fail
 from keyring.errors import KeyringError, PasswordDeleteError
 from platformdirs import user_config_path
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+if TYPE_CHECKING:
+    from .settings_file import FileSettings
 
 Kind = Literal["openai", "azure", "claude", "ollama", "compatible"]
 Role = Literal["attacker", "defender", "explainer"]
@@ -100,6 +103,10 @@ class KeyStore:
         except KeyringError:
             return None
 
+    def lend(self, keys: dict[str, str]) -> None:
+        """Use these keys until the app closes, without storing them."""
+        self._memory.update(keys)
+
     def set(self, connection_id: str, key: str) -> None:
         self._memory.pop(connection_id, None)
         try:
@@ -119,11 +126,44 @@ class SettingsError(ValueError):
     """A settings change that cannot be saved, with a message for the user."""
 
 
+def check_key(
+    connection: Connection, key: str | None, missing: str = "Enter the key for this service."
+) -> None:
+    if connection.kind in NEEDS_KEY and not key:
+        raise SettingsError(missing)
+    if key and not connection.is_encrypted_or_local:
+        raise SettingsError(
+            "This address starts with http://, so your key would be sent unprotected. "
+            "Use an https:// address."
+        )
+
+
 class SettingsStore:
-    def __init__(self, path: Path | None = None, keys: KeyStore | None = None) -> None:
+    """What the user entered in the app, plus whatever their settings file adds.
+
+    The file is read once, at the start. It is never changed or copied by the app.
+    """
+
+    def __init__(
+        self,
+        path: Path | None = None,
+        keys: KeyStore | None = None,
+        file: FileSettings | None = None,
+        file_problem: str | None = None,
+    ) -> None:
         self.path = path or user_config_path("AttackStack", appauthor=False) / "settings.json"
         self.keys = keys or KeyStore()
         self.settings = self._load()
+        self.file = file
+        self.file_problem = file_problem
+        if file:
+            self.keys.lend(file.keys)
+        # Who plays now. With a file, changes made in the app last until it closes.
+        self.roles = dict(file.roles if file else self.settings.roles)
+
+    @property
+    def connections(self) -> list[Connection]:
+        return [*(self.file.connections if self.file else []), *self.settings.connections]
 
     def _load(self) -> Settings:
         try:
@@ -142,33 +182,33 @@ class SettingsStore:
         draft.replace(self.path)
 
     def connection(self, connection_id: str) -> Connection:
-        for connection in self.settings.connections:
+        for connection in self.connections:
             if connection.id == connection_id:
                 return connection
         raise KeyError(connection_id)
 
     def for_role(self, role: Role) -> Connection | None:
-        connection_id = self.settings.roles.get(role)
+        connection_id = self.roles.get(role)
         return self.connection(connection_id) if connection_id else None
 
     def add(self, data: ConnectionInput, key: str | None) -> Connection:
         connection = Connection(**data.model_dump())
-        self._check_key(connection, key)
-        first = not self.settings.connections
+        check_key(connection, key)
+        first = not self.connections
         self.settings.connections.append(connection)
         if first:
-            self.settings.roles = dict.fromkeys(ROLES, connection.id)
+            self._use_roles(dict.fromkeys(ROLES, connection.id))
         if key:
             self.keys.set(connection.id, key)
         self._save()
         return connection
 
     def update(self, connection_id: str, data: ConnectionInput, key: str | None) -> Connection:
-        old = self.connection(connection_id)
+        old = self._editable(connection_id)
         connection = Connection(id=connection_id, **data.model_dump())
         # A saved key must never be sent somewhere the user did not enter it for.
         moved = (old.kind, old.address) != (connection.kind, connection.address)
-        self._check_key(connection, key or (None if moved else self.keys.get(connection_id)))
+        check_key(connection, key or (None if moved else self.keys.get(connection_id)))
         if key:
             self.keys.set(connection_id, key)
         elif moved:
@@ -179,11 +219,11 @@ class SettingsStore:
         return connection
 
     def delete(self, connection_id: str) -> None:
-        self.settings.connections.remove(self.connection(connection_id))
-        self.settings.roles = {
-            role: None if used == connection_id else used
-            for role, used in self.settings.roles.items()
-        }
+        self.settings.connections.remove(self._editable(connection_id))
+        for roles in (self.roles, self.settings.roles):
+            for role, used in roles.items():
+                if used == connection_id:
+                    roles[role] = None
         self.keys.delete(connection_id)
         self._save()
 
@@ -191,15 +231,16 @@ class SettingsStore:
         for connection_id in roles.values():
             if connection_id is not None:
                 self.connection(connection_id)
-        self.settings.roles = {**self.settings.roles, **roles}
+        self._use_roles({**self.roles, **roles})
         self._save()
 
-    @staticmethod
-    def _check_key(connection: Connection, key: str | None) -> None:
-        if connection.kind in NEEDS_KEY and not key:
-            raise SettingsError("Enter the key for this service.")
-        if key and not connection.is_encrypted_or_local:
-            raise SettingsError(
-                "This address starts with http://, so your key would be sent unprotected. "
-                "Use an https:// address."
-            )
+    def _use_roles(self, roles: dict[Role, str | None]) -> None:
+        self.roles = roles
+        if not self.file:
+            self.settings.roles = dict(roles)
+
+    def _editable(self, connection_id: str) -> Connection:
+        connection = self.connection(connection_id)
+        if connection not in self.settings.connections:
+            raise SettingsError(f"{connection.name} comes from your settings file. Edit it there.")
+        return connection

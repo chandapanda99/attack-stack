@@ -34,8 +34,24 @@ the app and add a service:
 You can give the attacker, the defender and the explanations a different service each. **Test**
 makes one real move and one real explanation. Hosted services charge for this and for each turn.
 
-Keys are kept in your computer's credential store. If a service stops answering during a run,
-the built-in rules take that turn and the screen says so.
+What you enter in the app is remembered. Keys go to your computer's credential store.
+
+### Load the settings from a file
+
+Copy `ai-settings.example.toml` to `ai-settings.toml` and fill it in. Attack Stack reads it each
+time it starts. Git ignores that file. The Windows app has no project folder, so there the file
+goes in `%LOCALAPPDATA%\AttackStack`.
+
+Keep the key itself in an environment variable and name that variable in the file:
+
+```
+setx OPENAI_API_KEY "your key"
+```
+
+Open a new terminal afterwards, because `setx` does not change the one you are in.
+
+If a service stops answering during a run, the built-in rules take that turn and the screen says
+so.
 
 ## Build the Windows app
 

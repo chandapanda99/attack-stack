@@ -1,0 +1,46 @@
+# AI settings for Attack Stack.
+# Copy this file to ai-settings.toml and change it there. Git ignores that copy.
+# Attack Stack reads it when it starts.
+
+# Who plays each part: the name of a service below, or "rules" for the built-in rules.
+# Leave a line out to use the first service.
+[players]
+attacker = "OpenAI"
+defender = "OpenAI"
+explanations = "rules"
+
+# One [[service]] block for each AI service. Remove the # to use one of the others.
+#
+# key_env is the name of an environment variable that holds the key, not the key itself.
+# You can write key = "..." instead, but then the key sits in this file as plain text.
+[[service]]
+name = "OpenAI"
+type = "openai"
+model = "your-model-name"
+key_env = "OPENAI_API_KEY"
+
+# [[service]]
+# name = "Azure"
+# type = "azure"
+# model = "your-deployment-name"
+# address = "https://your-resource.openai.azure.com"
+# key_env = "AZURE_OPENAI_API_KEY"
+
+# [[service]]
+# name = "Claude"
+# type = "claude"
+# model = "claude-opus-5-6"
+# key_env = "ANTHROPIC_API_KEY"
+
+# [[service]]
+# name = "Ollama"
+# type = "ollama"
+# model = "a-model-you-downloaded"
+# address = "http://localhost:11434"
+
+# LM Studio, vLLM and other services that work like OpenAI.
+# [[service]]
+# name = "LM Studio"
+# type = "compatible"
+# model = "your-model-name"
+# address = "http://localhost:1234/v1"

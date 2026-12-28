@@ -36,9 +36,7 @@ def main() -> None:
         sys.exit(f"Port {args.port} is already in use. Try: uv run main.py --port {args.port + 1}")
     listener.listen()
     address = f"http://{HOST}:{listener.getsockname()[1]}"
-    server = uvicorn.Server(
-        uvicorn.Config(create_app(), log_level="warning", timeout_graceful_shutdown=2)
-    )
+    server = uvicorn.Server(uvicorn.Config(create_app(), log_level="info", timeout_graceful_shutdown=2))
 
     if args.desktop:
         print(f"READY {address}", flush=True)

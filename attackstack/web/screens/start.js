@@ -79,6 +79,8 @@ export async function startScreen() {
         stages,
       ),
       problem,
+      settings.file_problem &&
+        h("p", { class: "notice" }, "Your AI settings file has a mistake, so it was not used. ", h("a", { href: "#/ai" }, "See what to fix")),
       h(
         "div",
         { class: "setup" },

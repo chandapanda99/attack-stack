@@ -26,6 +26,7 @@ from ..ai.connections import (
     is_loopback,
 )
 from ..ai.players import ExplanationReply, Level, Players
+from ..ai.settings_file import FileProblem, find_file, read_file
 from ..engine.game import Run, Turn, technique_dict
 from ..scenarios import SCENARIOS
 
@@ -85,8 +86,18 @@ def turn_dict(turn: Turn, run: Run) -> dict[str, Any]:
     }
 
 
+def open_settings() -> SettingsStore:
+    path = find_file()
+    if path is None:
+        return SettingsStore()
+    try:
+        return SettingsStore(file=read_file(path))
+    except FileProblem as problem:
+        return SettingsStore(file_problem=f"{path} was not used. {problem}")
+
+
 def create_app(store: SettingsStore | None = None, players: Players | None = None) -> FastAPI:
-    store = store or SettingsStore()
+    store = store or open_settings()
     players = players or Players(store)
     runs: OrderedDict[str, LiveRun] = OrderedDict()
     api = APIRouter(prefix="/api")
@@ -96,12 +107,16 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
         return {
             **connection.model_dump(),
             "has_key": store.keys.get(connection.id) is not None,
+            "from_file": store.file is not None and connection in store.file.connections,
+            "missing_variable": store.file.missing.get(connection.id) if store.file else None,
         }
 
     def settings_dict() -> dict[str, Any]:
         return {
-            "connections": [connection_dict(c) for c in store.settings.connections],
-            "roles": store.settings.roles,
+            "connections": [connection_dict(c) for c in store.connections],
+            "roles": store.roles,
+            "file": str(store.file.path) if store.file else None,
+            "file_problem": store.file_problem,
             "remembers_keys": store.keys.remembers,
         }
 

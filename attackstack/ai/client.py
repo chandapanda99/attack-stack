@@ -11,7 +11,7 @@ from pydantic_ai import exceptions as errors
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 
-from .connections import Connection
+from .connections import NEEDS_KEY, Connection
 
 ANSWER_LIMIT = 8000
 CLOUD_TIMEOUT = 90.0
@@ -95,6 +95,8 @@ class AIClient:
         answer: type[T],
         check: Callable[[T], None] | None = None,
     ) -> T:
+        if connection.kind in NEEDS_KEY and not key:
+            raise AIUnavailable(f"{connection.name} has no key. Look in AI settings.")
         identity = (connection.kind, connection.address, connection.model)
         try:
             model = self._make_model(connection, key)

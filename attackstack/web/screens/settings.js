@@ -72,12 +72,15 @@ export async function settingsScreen() {
             role("Explanations", "explainer"),
           ),
           problem,
+          settings.file && h("p", {}, "Your settings file chooses the players each time Attack Stack starts. A change here lasts until you close it."),
           h("p", { class: "soft small" }, "If a service stops answering during a run, the built-in rules take that turn."),
         ),
         h(
           "section",
           { class: "section" },
           h("h2", {}, "AI services"),
+          settings.file_problem && h("p", { class: "notice" }, `${settings.file_problem} Fix it, then restart Attack Stack.`),
+          settings.file && h("p", { class: "path-text" }, `Settings file: ${settings.file}`),
           settings.connections.length === 0 && editing !== "new" && h("p", {}, "You have not added a service yet."),
           h(
             "ul",
@@ -97,8 +100,8 @@ export async function settingsScreen() {
             "p",
             { class: "soft small" },
             settings.remembers_keys
-              ? "Keys are kept in your computer's credential store, never in a file."
-              : "This computer has no credential store, so keys are forgotten when Attack Stack closes.",
+              ? "Keys you enter here are kept in your computer's credential store."
+              : "This computer has no credential store, so keys you enter here are forgotten when Attack Stack closes.",
           ),
         ),
       ].filter(Boolean),
@@ -150,11 +153,13 @@ export async function settingsScreen() {
       "Test",
     );
     const buttons = h("div", { class: "actions" });
-    const usual = [
-      test,
-      h("button", { class: "button", onclick: () => edit(connection.id) }, "Edit"),
-      h("button", { class: "button", onclick: askToRemove }, "Remove"),
-    ];
+    const usual = connection.from_file
+      ? [test]
+      : [
+          test,
+          h("button", { class: "button", onclick: () => edit(connection.id) }, "Edit"),
+          h("button", { class: "button", onclick: askToRemove }, "Remove"),
+        ];
     buttons.append(...usual);
 
     function askToRemove() {
@@ -183,12 +188,22 @@ export async function settingsScreen() {
           h("h3", {}, connection.name),
           h("p", { class: "soft" }, `${kind.name.split(",")[0]}, ${connection.model}`),
           connection.address && h("p", { class: "soft small" }, connection.address),
-          kind.needsKey && !connection.has_key && h("p", { class: "lost" }, "The key is missing. Edit this service to add it."),
+          connection.from_file && h("p", { class: "soft small" }, "From your settings file"),
+          missingKey(connection, kind),
         ),
         buttons,
       ),
       outcome,
     ];
+  }
+
+  function missingKey(connection, kind) {
+    const variable = connection.missing_variable;
+    if (variable) {
+      return h("p", { class: "lost" }, `The environment variable ${variable} is not set. Set it, then restart Attack Stack.`);
+    }
+    if (!kind.needsKey || connection.has_key) return null;
+    return h("p", { class: "lost" }, "The key is missing. Edit this service to add it.");
   }
 
   function form(connection) {

@@ -19,7 +19,7 @@ SENDERS = ("kestrel-it.example", "kestrel-help.example", "kestrel-desk.example")
 STAFF = ("mia", "omar", "lena", "tomas", "priya", "jonas", "ruth", "felix", "ines", "karl", "dana", "yusuf")
 ADMIN = "admin@mail01:~$"
 
-# Published figures. The README names the sources.
+# Published figures. docs/development.md names the sources.
 GROUP_SIZE = 100
 ENTERS_PASSWORD = 0.0157
 HAS_SECOND_FACTOR = 0.73

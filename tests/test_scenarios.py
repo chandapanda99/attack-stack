@@ -75,7 +75,7 @@ def finish(scenario, seed: int) -> Run:
     return run
 
 
-# Attacks whose odds follow published figures. The README says which.
+# Attacks whose odds follow published figures. docs/development.md says which.
 REAL_LIFE_ODDS = {"phishing": (0.30, 0.45), "leaked-cloud-key": (0.36, 0.50), "denial-of-service": (0.17, 0.31)}
 
 

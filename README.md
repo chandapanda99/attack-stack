@@ -1,212 +1,215 @@
 # Attack Stack
 
-Attack Stack plays out a cyberattack between two simulated machines. An attacker and a defender take turns once the attacker has set off an alert. You see every command,
-the weakness each attack uses, how the defender responds, and how it ends.
+Attack Stack lets you watch a cyberattack unfold, or play one side of it. An attacker and a defender take turns on two simulated machines. You see every
+command they run, the weakness behind each attack, how the defender responds and how it ends.
 
-Both machines are simulated. The app never scans, attacks or changes a real system.
+It suits anyone who wants to understand attacks, from students preparing for a security exam to people who work in security.
 
-There are seven attacks:
+Everything is simulated. The app never scans, attacks or changes a real system.
 
-- **SSH password guessing:** a weak login, an unsafe administrator rule, a planted key and a stolen customer file.
-- **SQL injection:** a search box that passes text to the database, a cracked staff password and stolen customer records.
-- **Web shell:** an upload form that accepts programs, a password left in a file and a way back in.
-- **Ransomware:** a stolen login, deleted backups and encrypted shared files.
-- **Phishing and stolen sign-in:** a fake login page, a flood of phone approval requests and copied customer mail.
-- **Leaked cloud key:** a key left in public code, a hidden second account and copied customer files.
-- **Denial of service:** thousands of hijacked devices that try to keep an online shop closed.
+**On this page:** [Start the app](#start-the-app) · [Your first run](#your-first-run) · [The attacks](#the-attacks) · [Play a side](#play-a-side) ·
+[Read the results](#read-the-results) · [Choose a scenario](#choose-a-scenario) · [Build your own scenario](#build-your-own-scenario) ·
+[Use AI agents](#use-ai-agents) · [If something goes wrong](#if-something-goes-wrong)
 
-## Run it
+## Start the app
 
-You need Python 3.13 and [uv](https://docs.astral.sh/uv/).
+### In your browser
 
-```
-uv run main.py
-```
+1. Install [uv](https://docs.astral.sh/uv/). It also gets Python 3.13 if you do not have it.
+2. In this folder, run:
 
-Your browser opens at http://127.0.0.1:8470. Use `--port` to pick another port, or `--no-browser` to start only the server.
+   ```
+   uv run main.py
+   ```
 
-Each attack has its own odds, and no two runs start quite alike: a password may be harder to crack, or the attacker may have fewer spare addresses.
+Your browser opens at http://127.0.0.1:8470. To stop the app, press Ctrl+C in the terminal.
 
-The attacker works alone until one of its moves sets off an alert, because a real defender has no reason to look before then. So the head start depends on the attack:
+Add `--port 8500` to use another port, or `--no-browser` to start the app without opening a browser.
 
-| Attack                 | Moves nobody notices                                                      | What sets off the alert |
-|------------------------|---------------------------------------------------------------------------|-------------------------|
-| SSH password guessing  | Scanning for open services                                                | Many failed logins |
-| SQL injection          | Trying an odd search                                                      | A search that contains database commands or takes far too long |
-| Web shell              | Finding the upload form and uploading the program                         | The website's own account runs a command |
-| Ransomware             | Signing in with the stolen password, looking around, sometimes adding a key | A new program on the server, or a change to the backups |
-| Phishing               | Making the fake login page                                                | Staff report the email |
-| Leaked cloud key       | Finding the key in public code                                            | The key is used from an unknown address |
-| Denial of service      | Renting devices, sometimes looking for a slow page                        | The flood itself |
+### As a Windows app
 
-The defender is told what the alert was, but not how long the attacker had been at work. A move that only wastes the attacker's time also brings the defender in.
-
-### Where the newer odds come from
-
-The odds of the last three attacks follow published figures. These are the shares of games the attacker wins when the built-in rules play both sides, over 3,000 games each:
-
-| Attack            | Attacker wins | Based on |
-|-------------------|---------------|----------|
-| Denial of service | 24%           | A [Kaspersky survey](https://media.kasperskydaily.com/wp-content/uploads/sites/92/2019/02/19082456/IT_Risks_Survey_Report_Threat_of_DDoS_Attacks.pdf) of companies: 24% of attacks made a service completely unavailable |
-| Leaked cloud key  | 44%           | Our estimate of 43%: 59% of leaked test keys were used ([Clutch Security's test](https://www.clutch.security/blog/the-day-we-unveiled-the-secret-rotation-illusion), as [reported here](https://galacticnaut.substack.com/p/gone-in-60-seconds-your-api-keys-in-flight)), and 73% of cloud incidents went after data ([Google](https://services.google.com/fh/files/misc/cloud_threat_horizons_report_h12026.pdf)) |
-| Phishing          | 39%           | Real rates for each step, listed below. No published figure covers a whole campaign |
-
-In phishing, each step has its own chance:
-
-- 1.57% of the people who get the email type their password ([Pistachio](https://www.helpnetsecurity.com/2026/09/11/pistachio-employee-phishing-risk-report/)).
-- 20% report the email ([Verizon](https://www.verizon.com/business/resources/reports/2024-dbir-data-breach-investigations-report.pdf)).
-- 73% of accounts have a second factor ([Okta](https://www.okta.com/newsroom/articles/secure-sign-in-trends-report-2026/)).
-- 5% of approval floods end with a tap on Approve ([Cisco](https://blog.talosintelligence.com/how-are-attackers-trying-to-bypass-mfa/)).
-
-Real odds depend on who is attacked. Denial of service by political groups, for example, disrupts far less: ENISA counted
-[2% of hacktivist incidents](https://www.enisa.europa.eu/news/etl-2025-eu-consistently-targeted-by-diverse-yet-convergent-threat-groups).
-How fast each side acts, and how often a cloud provider restricts a leaked key by itself, are estimates.
-
-## A new scenario each time
-
-With **New each time** on the start screen, every run of an attack gets another organization, story, names, addresses and passwords. It also gets two
-obstacles that the standard scenario does not have, such as an upload scanner or a limit on requests, and sometimes an extra protection. Each obstacle
-has a weakness that the attacker can use and the defender can fix. **Standard** always plays the original scenario.
-
-If you choose an AI service for **New scenarios** in AI settings, it invents the organization, story and names, and picks the obstacles from the app's
-list. It never writes commands or rules, and the app checks its answer. Without a service, or if the service fails, the app combines a prepared setting with random obstacles.
-
-Before a new scenario starts, the app plays it hundreds of times with the built-in rules. Extra obstacles slow the attacker down, so the defender may look at the alert a few moves late. The app adjusts how often that happens until the odds are close to
-that attack's usual ones. Mixes that cannot be made fair are left out. This usually takes a few seconds.
-
-On the results page, **Play again** repeats the same scenario and **Play a new scenario** makes another one.
-
-## Build your own scenario
-
-Open **Your scenarios** and select **Create a scenario**. Choose an attack, name the organization, write its story, and rename the server, accounts, files and
-people if you like. Then turn on the obstacles and protections you want. The app offers only what it can simulate for that attack, so you cannot add new
-weaknesses or commands.
-
-**Use an example** fills in everything but the obstacles. With an AI service for **New scenarios**, **Fill in with AI** writes a scenario from a short description. That is
-one request to the service.
-
-**How hard it is** shows how often each side wins when the built-in rules play both. A lopsided mix gets a warning, but you can still play it. Only a mix that
-leaves the attacker nothing to try is blocked.
-
-To play it, choose **My own** under **Scenario** on the start screen. **Download** saves a scenario as a file, and **Open a scenario file** adds one that somebody sent you.
-The app checks a file before it saves it, and a file cannot contain commands. Your scenarios are in the `scenarios` folder beside the app's own settings, which is
-`%LOCALAPPDATA%\AttackStack` on Windows.
-
-## Watch, or play a side
-
-Pick one under **How to play** on the start screen:
-
-- **Automatic:** agents play both sides. Select **Next turn** for each move, or **Auto-play** to let it run by itself.
-- **Multiple choice:** you play the attacker or the defender and pick each move from three to five. At least one is weaker than the rest. The app fills in the command.
-- **Manual:** you play a side by typing commands. The app reads what a command would do, so `passwd -l deploy` and `usermod -L deploy` both lock the account. A command that
-  does nothing here does not use up your turn. You can ask for a hint.
-
-When you play a side, an agent plays the other one. Its moves stay secret until the run ends, unless you choose **Shown** on the start screen.
-When you defend, everything the attacker did before you start counts as one secret turn until the run ends. You always get at least two moves.
-The results compare your moves with stronger ones.
-
-## Let AI agents play
-
-Without any setup, built-in rules play both sides. To use AI agents, open **AI settings** in the app and add a service:
-
-- OpenAI
-- Azure OpenAI
-- Claude
-- Ollama, on this computer or your network
-- Any other service that is compatible with the OpenAI API, such as LM Studio or vLLM
-
-You can give the attacker, the defender, the explanations and new scenarios a different service each. **Test** makes one real move and one real explanation. Hosted services charge for this,
-for each turn and for each new scenario.
-
-Azure is asked through its Responses API, with reply storage turned off. If your Azure model does not offer that API, add it as a service that is compatible with the OpenAI
-API, with an address ending in `/openai/v1`.
-
-What you enter in the app is remembered. Keys go to your computer's credential store.
-
-### Load the settings from a file
-
-Copy `ai-settings.example.toml` to `ai-settings.toml` and fill it in. Attack Stack reads it each time it starts, and Git ignores that file. The Windows app has no project
-folder, so there the file goes in `%LOCALAPPDATA%\AttackStack`.
-
-Keep the key itself out of that file. Put it in a file called `.env` in the same folder, which Git also ignores:
-
-```
-OPENAI_API_KEY=your-key
-```
-
-Then write only the name in `ai-settings.toml`: `key_env = "OPENAI_API_KEY"`. An environment variable with that name works too, and is used first if both are set.
-
-In `[players]`, a part that you leave out goes to the first service in the file. That includes `scenarios`. Write `"rules"` to do it without AI.
-
-If a service stops answering during a run, the built-in rules take that turn and the screen says so.
-
-Some services have safety checks that can block attacker turns, even though everything here is simulated.
-The screen then shows the service's error code, and the built-in rules play that side for the rest of the
-run, because repeated blocks can get an account limited. The other side keeps its AI. You can apply to the service for approved access, or give
-the attacker a different service or the built-in rules.
-
-## Build the Windows app
-
-On a Windows PC with uv, [Node.js](https://nodejs.org) and [Rust](https://rustup.rs):
+You can also build an installer, which gives you Attack Stack in its own window. On a Windows PC with uv, [Node.js](https://nodejs.org) and
+[Rust](https://rustup.rs), run:
 
 ```
 uv run desktop/build.py
 ```
 
-The installer appears in `desktop/src-tauri/target/release/bundle/nsis`.
+The installer appears in `desktop/src-tauri/target/release/bundle/nsis`. It is not signed, so Windows SmartScreen shows a warning the first time.
 
-The installer is not signed, so Windows SmartScreen shows a warning the first time.
+## Your first run
 
-## How it works
+You do not need an account, a key or any settings. Built-in rules play both sides until you add an AI service.
 
-| Folder                  | What it does                                                  |
-|-------------------------|---------------------------------------------------------------|
-| `attackstack/engine`    | The simulated machines, the turn loop and the built-in rules  |
-| `attackstack/scenarios` | One file for each attack: its moves, commands and lessons     |
-| `attackstack/variations` | One file for each attack: its extra obstacles and settings   |
-| `attackstack/ai`        | AI connections, the two agents, the explanations and new scenarios |
-| `attackstack/server`    | The local web server                                          |
-| `attackstack/web`       | The pages. Shared colors, type and spacing are in `theme.css` |
-| `desktop`               | The Windows app and its installer                             |
+1. On the start screen, choose an **Attack**. SSH password guessing is a good first one.
+2. Under **Scenario**, choose **Standard**.
+3. Leave **How to play** on **Automatic**, so that you watch both sides.
+4. Select **Start the attack**.
+5. Select **Next turn** to play one move at a time.
 
-The engine decides what is possible and what happens. An agent only picks one of the possible
-moves and says why, so it cannot invent a command or a result. Each agent sees only its own
-machine. For each move it reads a `guide`, which says what the move can and cannot do without giving
-away how it will turn out.
+Each move appears in the attacker's or the defender's terminal. Below the terminals you can read what happened, why it matters and how to prevent it.
+Select any earlier move to read about it again. The row of stages at the top shows how far the attacker has got.
 
-To add an attack, write a new file in `attackstack/scenarios` and list it in that folder's
-`__init__.py`. The agents, both ways to play and the tests then cover it. Each move has a `guide`
-for the agents to read before choosing, and a `lesson` for afterwards. It also lists what a person can
-type for it (`typed`, described in `engine/shell.py`). A few weak ideas (`decoy`) are offered only to
-people.
+The attacker moves first and works alone until one of its moves sets off an alert. Only then does the defender start.
 
-These settings shape an attack's odds:
+To go faster:
 
-- **`weight`** on each move is how strongly the built-in rules prefer it. AI agents never see it.
-- **`alert`** on an attacker's move is what the defender's monitoring reports. The first one ends the head start. Leave it out for a quiet move.
-- **`delays`** is how often the attacker gets 0, 1, 2 and so on more moves before somebody looks at the alert. Leave it out for none.
-- **`fair_delay`** is the longest delay when a person defends, and **`spare_delay`** is how much longer it may last in new scenarios.
+- **Auto-play** plays the moves by itself, with a pause to read each one. **Pause** stops it.
+- **Skip to the end** plays the rest at once. You can still look back at every move.
 
-The tests check that built-in attackers win between 25% and 57% of runs, and that a person who defends
-always gets two moves. For that second check, add the new attack's shortest route to `QUICKEST` in
-`tests/test_scenarios.py`. If chance alone can stop the attack, set those facts in `LUCKY_WORLD` there too. If the odds follow
-published figures, put their range in `REAL_LIFE_ODDS` and the source in this file.
+When the run is over, select **See the results**. A run is not saved, so reloading or closing the page ends it.
 
-To give an attack new scenarios, add a file in `attackstack/variations` and list it in that folder's `__init__.py`. It holds:
+## The attacks
 
-- **`obstacles`**: what blocks which moves, how the attacker gets around it, and how the defender fixes it.
-- **`guardrails`**: protections that are on from the start. `not_with` lists obstacles that would make the mix unfair, and `never_with` lists protections that would leave no attack to play.
-- **`words`** and **`names`**: what an AI may rename, and what those words replace in the standard scenario.
-- **`prepared`**: settings for when no AI is used.
-- **`target`**: how often the attacker should win.
+| Attack                    | What the attacker tries to do |
+|---------------------------|-------------------------------|
+| SSH password guessing     | Guess a weak password, become administrator and copy a customer file |
+| SQL injection             | Use a careless search box to reach the database and copy customer records |
+| Web shell                 | Upload a program where a CV should go, control the web server and copy applicants' records |
+| Ransomware                | Log in with a stolen password, delete the backups and encrypt the shared files |
+| Phishing and stolen sign-in | Send staff to a fake login page, get past the second factor and copy customer mail |
+| Leaked cloud key          | Find a key in public code, make a hidden account and copy customer files |
+| Denial of service         | Flood an online shop from thousands of hijacked devices to keep it closed |
 
-Each obstacle, guardrail and word also has a `label`, which is its name on the page where users build scenarios.
+No two runs go quite alike, even in the same scenario. A password may be harder to crack, for example, or the attacker may have fewer addresses to attack from.
 
-`tests/test_variations.py` then checks that each obstacle can be beaten and fixed, that no old names are left, that commands can be typed, and that the odds are fair.
+## Play a side
 
-## Test it
+Choose one of these under **How to play**:
 
-```
-uv run pytest
-uv run ruff check
-```
+- **Automatic:** you watch, and both sides play by themselves.
+- **Multiple choice:** you pick each move from three to five, and the app types the command. At least one of them is weaker than the rest.
+- **Manual:** you type the commands yourself.
+
+For Multiple choice and Manual, also choose **Your side**: attacker or defender. The app plays the other side.
+
+**The other side's moves** are secret until the run ends, as they would be in real life. Choose **Shown** if you would rather see them as they happen.
+
+If you defend, you start when the first alert goes off. You are told what the alert was, but not how long the attacker has been at work.
+You always get at least two moves.
+
+### Typing commands
+
+- Type in your side's terminal and press Enter. The up arrow brings back earlier commands.
+- There is often more than one right command. The app looks at what a command would do, so `passwd -l deploy` and `usermod -L deploy` both lock the account.
+- A command that does nothing here does not use up your turn.
+- **Give me a hint** suggests what to do next. Select **Show me the command** if you want the exact command too.
+
+## Read the results
+
+A run ends in one of four ways:
+
+| Result | What it means |
+|--------|---------------|
+| The defender stopped the attack | The attacker is out, and every weakness they used is fixed |
+| The attacker is out, but a weakness remains | Another attacker could start the same way |
+| The attacker got what they came for | The defender did not close the path in time |
+| The attacker can still get in | The run reached its last turn before either side won |
+
+The results page also shows how long the attack went unnoticed, which weaknesses were used and fixed, and every move. Each attack links to its entry in
+MITRE ATT&CK, a public catalog of attack techniques.
+
+If you played a side, **Your choices** compares your moves with stronger ones. That is hindsight, so a weaker move may still have been a sensible one at the time.
+
+From here you can:
+
+- **Play again:** the same scenario once more.
+- **Play a new scenario:** the same attack somewhere else.
+- **Change the setup:** go back to the start screen.
+- **Download the command history:** save every command as a text file.
+
+## Choose a scenario
+
+A scenario is the place where an attack happens: the organization, its story, and the names of its servers, accounts and files. Choose one under **Scenario**:
+
+- **New each time:** another organization in every run, with two extra obstacles in the attacker's way and sometimes an extra protection.
+  An obstacle might be an upload scanner or a limit on requests. Each has a weakness that the attacker can use and the defender can fix.
+- **Standard:** always the original scenario. It is the simplest, so start here.
+- **My own:** a scenario that you built or were given.
+
+A new scenario usually takes a few seconds, because the app first plays it hundreds of times to check that both sides have a fair chance.
+
+## Build your own scenario
+
+1. Open **Your scenarios** and select **Create a scenario**.
+2. Choose the attack.
+3. Name the organization and write its story, or select **Use an example** to fill in everything but the obstacles. Make up the name, so that no real organization is involved.
+4. Rename the servers, accounts, files and people if you like.
+5. Turn on the obstacles and protections you want.
+6. Check **How hard it is**. It shows how often each side wins when the built-in rules play both. You can still play a one-sided scenario.
+7. Select **Save and set up a run**.
+
+You choose from what the app can simulate for that attack, so you cannot add new weaknesses or commands.
+
+**To share a scenario**, select **Download** beside it and send the file. **To use one that somebody sent you**, select **Open a scenario file**.
+The app checks the file first, and a scenario file cannot contain commands.
+
+Your scenarios are saved on your computer. On Windows they are in `%LOCALAPPDATA%\AttackStack\scenarios`.
+
+## Use AI agents
+
+AI is optional. With an AI service, agents choose the moves and say why, and explanations are written for each turn. An agent only picks from the moves
+that are possible, so it cannot invent a command or a result.
+
+### Add a service
+
+1. Open **AI settings** and select **Add an AI service**.
+2. Choose the service, then fill in the model and, if it asks for them, the address and key:
+   - OpenAI
+   - Azure OpenAI
+   - Claude
+   - Ollama, on this computer or your network
+   - Another service that is compatible with the OpenAI API, such as LM Studio or vLLM
+3. Select **Test** to check that it works. This makes one real move and one real explanation.
+4. Under **Who plays each part**, choose a service or the built-in rules for each of these: **Attacker**, **Defender**, **Explanations** and **New scenarios**.
+
+The first service you add takes all four parts, so change any that you want the built-in rules to keep.
+
+**Hosted services charge for this.** Every move an agent makes, every explanation it writes and every new scenario uses the service. So does each test.
+
+Keys you enter in the app go to your computer's credential store.
+
+### What else AI changes
+
+- **Explanations**, on the start screen and during a run, sets who AI explanations are written for. **Learning** uses everyday words, and **Professional** is brief and uses
+  standard security terms. The built-in explanations are the same for both.
+- With a service for **New scenarios**, it invents the organization, story and names, and picks the obstacles from the app's list. When you build your own
+  scenario, **Fill in with AI** writes one from a short description.
+
+### Load the settings from a file
+
+Use a file if you want the same settings each time the app starts, or want to set how hard a model thinks (`reasoning_effort`).
+
+1. Copy `ai-settings.example.toml` to `ai-settings.toml` and fill it in. The comments in it explain each line.
+2. Put your key in a file called `.env` in the same folder:
+
+   ```
+   OPENAI_API_KEY=your-key
+   ```
+
+3. In `ai-settings.toml`, write only the name of the key: `key_env = "OPENAI_API_KEY"`.
+4. Restart Attack Stack.
+
+Git ignores both files, so your key is not shared with the code. An environment variable with the same name works too, and is used first if both are set.
+
+In `[players]`, write `"rules"` for a part that the built-in rules should play. A part you leave out goes to the first service in the file, and that
+includes `scenarios`.
+
+The installed Windows app has no project folder, so put both files in `%LOCALAPPDATA%\AttackStack` instead.
+
+While you use a file, a change to **Who plays each part** in the app lasts only until you close it.
+
+## If something goes wrong
+
+- **The port is already in use.** Start the app on another one, such as `uv run main.py --port 8471`.
+- **An AI service stops answering.** The built-in rules take that turn, and the screen says so.
+- **An AI service blocks the attacker.** Some services have safety checks that refuse attacker moves, even in a simulation. The screen shows the service's
+  error code, and the built-in rules play that side for the rest of the run, because repeated blocks can get an account limited. The other side keeps its AI.
+  You can ask the service for approved access, or give the attacker another service or the built-in rules.
+- **Azure does not work with your model.** Attack Stack uses Azure's Responses API, with reply storage turned off. If your model does not offer that API,
+  add it as **Another OpenAI-compatible service**, with an address that ends in `/openai/v1`.
+- **The app says that your settings file has a mistake.** Open **AI settings** to see what to fix, then restart the app.
+
+## For developers
+
+[How Attack Stack works](docs/development.md) covers the code, the odds and the figures behind them, how to add attacks and scenarios, and the tests.

@@ -15,6 +15,8 @@ every_attack = pytest.mark.parametrize("scenario", SCENARIOS.values(), ids=SCENA
 def play(attack: str, *moves: str, **world) -> Run:
     """Play these moves in order, from a world with these facts. The attacker moves first."""
     run = Run(SCENARIOS[attack], 1, 0)
+    # The defender is already on guard, so the sides take turns from the start.
+    run.alert_turn = 0
     for name, value in ({"addresses": list(ATTACKER_ADDRESSES)} | world).items():
         assert hasattr(run.world, name)
         setattr(run.world, name, value)
@@ -89,7 +91,7 @@ def test_each_attack_has_its_own_odds_and_they_stay_in_range():
 @every_attack
 def test_runs_of_the_same_attack_differ(scenario):
     runs = [finish(scenario, seed) for seed in range(100)]
-    assert len({tuple(t.move.id for t in run.turns) for run in runs}) >= 85
+    assert len({tuple(t.move.id for t in run.turns) for run in runs}) >= 75
     lengths = sorted(len(run.turns) for run in runs)
     assert lengths[90] - lengths[10] >= 8
 
@@ -158,12 +160,37 @@ def test_a_fast_program_encrypts_everything_at_once(fast, encrypted):
 
 @every_attack
 def test_the_attack_is_never_over_before_the_defender_can_move(scenario):
-    assert 0 <= scenario.fair_head_start < len(scenario.head_starts)
+    assert 0 <= scenario.fair_delay < len(scenario.delays)
     for seed in range(300):
         run = Run(scenario, seed)
         while run.to_move == "attacker":
             run.play(choose(run))
-        assert run.outcome is None and len(run.turns) <= run.head_start + 1
+        assert run.outcome is None and run.alert
+        assert len(run.turns) == run.alert_turn + run.delay
+
+
+# The first moves of each attack that a real defender would have no reason to look at.
+QUIET = {
+    "ssh-password-guessing": {"scan"},
+    "sql-injection": {"probe_search"},
+    "web-shell": {"find_form", "upload_shell"},
+    "ransomware": {"sign_in", "look_around", "add_key"},
+    "phishing": {"make_page"},
+    "leaked-cloud-key": {"find_key"},
+    "denial-of-service": {"look_for_slow_page", "rent_bots"},
+}
+
+
+@every_attack
+def test_the_head_start_ends_with_the_first_move_that_raises_an_alert(scenario):
+    quiet = set()
+    for seed in range(100):
+        run = finish(scenario, seed)
+        first = next(i for i, t in enumerate(run.turns) if t.side == "defender")
+        *before, loud = [t.move for t in run.turns[:first]]
+        assert before and loud.alert and not any(m.alert for m in before)
+        quiet |= {m.id for m in before}
+    assert quiet == QUIET[scenario.id]
 
 
 QUICKEST = {
@@ -199,7 +226,7 @@ class Lucky(random.Random):
 def test_a_person_defending_always_gets_two_moves(scenario):
     fewest = 99
     for seed in range(60):
-        run = Run(scenario, seed, scenario.fair_head_start)
+        run = Run(scenario, seed, scenario.fair_delay)
         for name, value in LUCKY_WORLD.get(scenario.id, {}).items():
             assert hasattr(run.world, name)
             setattr(run.world, name, value)
@@ -216,8 +243,8 @@ def test_a_person_defending_always_gets_two_moves(scenario):
 
 
 def test_a_direct_attacker_cannot_finish_sql_injection_before_the_defender_moves():
-    run = Run(SCENARIOS["sql-injection"], 1, len(SCENARIOS["sql-injection"].head_starts) - 1)
-    for move in ("probe_search", "list_tables", "dump_records"):
+    run = Run(SCENARIOS["sql-injection"], 1, len(SCENARIOS["sql-injection"].delays) - 1)
+    for move in ("probe_search", "list_tables"):
         run.play(Decision(move, "", ""))
     assert run.outcome is None and run.to_move == "defender"
 

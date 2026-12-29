@@ -286,6 +286,7 @@ ATTACKER_MOVES = (
         id="bring_tool",
         typed=("curl|wget|scp */tmp/*", "curl|wget *locker*"),
         side="attacker",
+        alert="The server's monitor flagged a new program in the temporary folder.",
         title="Bring in the ransomware",
         seconds=8,
         stage="tool",
@@ -307,6 +308,7 @@ ATTACKER_MOVES = (
         id="delete_backups",
         typed=("rm|shred|find */srv/backups*",),
         side="attacker",
+        alert="The backup monitor flagged a change to the nightly backups.",
         title="Delete the backups",
         seconds=6,
         stage="backups",
@@ -926,7 +928,7 @@ def situation(w: OfficeWorld, side: Side) -> list[str]:
 
 
 def new_world(rng: random.Random) -> OfficeWorld:
-    return OfficeWorld(addresses=pick_addresses(rng, (1, 2, 3, 3)), fast_tool=rng.random() < 0.7)
+    return OfficeWorld(addresses=pick_addresses(rng, (1, 2, 3, 3)), fast_tool=rng.random() < 0.2)
 
 
 SCENARIO = Scenario(
@@ -954,8 +956,6 @@ SCENARIO = Scenario(
     asset_lost_word="Encrypted",
     defender_prompt=ADMIN,
     cleanup_turns=12,
-    head_starts=(4, 2.2, 1.6, 2.2),
-    fair_head_start=2,
     stages=(
         Stage("login", "Log in"),
         Stage("look", "Find files"),
@@ -1003,6 +1003,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

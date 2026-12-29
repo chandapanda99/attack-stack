@@ -456,7 +456,7 @@ export async function runScreen() {
       return [
         ...setting(run.scenario.story),
         h("h2", {}, "The attacker moves first"),
-        h("p", {}, "It can make several moves before the defender starts. Select Next turn to play each move, or choose Auto-play to let the run play by itself."),
+        h("p", {}, "It works alone until it sets off an alert, and then the defender starts. Select Next turn to play each move, or choose Auto-play to let the run play by itself."),
         h("p", {}, "Each move appears in a terminal above and is explained here. Select any move to read about it again."),
       ];
     }
@@ -465,7 +465,7 @@ export async function runScreen() {
       ...setting(),
       h("p", {}, run.scenario[`${run.side}_brief`]),
       h("p", {}, h("strong", {}, "Your goal: "), run.scenario[`${run.side}_goal`]),
-      run.side === "defender" && h("p", {}, "The attacker may already have been at work for a while."),
+      run.side === "defender" && h("p", {}, "You start when the attacker sets off the first alert, so they may already have been at work for a while."),
       h(
         "p",
         {},

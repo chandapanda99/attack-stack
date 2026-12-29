@@ -359,6 +359,7 @@ ATTACKER_MOVES = (
         id="guess_password",
         typed=(f"hydra {USER} *{TARGET}*", "hydra -R", f"medusa {USER} {TARGET}", f"ncrack {USER} *{TARGET}*"),
         side="attacker",
+        alert="The login service counted an unusual number of failed logins.",
         title="Guess the password",
         seconds=45,
         stage="guess",
@@ -548,7 +549,7 @@ ATTACKER_MOVES = (
         vulnerabilities=("plain_backup",),
         available=lambda w: _is_root(w) and not w.attacker_knows.file_unreadable,
         run=_steal_in_session,
-        weight=lambda w: 5,
+        weight=lambda w: 10,
         why="I am root in a session that is still open. The file can leave through that same connection.",
         next_step="Leave with the file.",
         guide=(
@@ -980,7 +981,7 @@ DEFENDER_MOVES = (
         vulnerabilities=("open_ssh",),
         available=lambda w: w.defender_knows.attack_seen and w.defender.open_to_everyone(),
         run=_office_only,
-        weight=lambda w: 5,
+        weight=lambda w: 2,
         why="Nobody outside the office needs SSH on this server.",
         next_step="Close anything the attacker already has open.",
         guide=(
@@ -1002,7 +1003,7 @@ DEFENDER_MOVES = (
         vulnerabilities=("weak_password",),
         available=lambda w: bool(w.defender_knows.accepted_logins_from) and not _account(w).locked,
         run=_lock_account,
-        weight=lambda w: 10,
+        weight=lambda w: 5,
         why=f"The {USER} account is in the wrong hands, so nobody should be able to use it.",
         next_step="Find out what they did while they were inside.",
         guide=(
@@ -1257,7 +1258,7 @@ def new_world(rng: random.Random) -> SshWorld:
             secret_file=SECRET,
             services={22: ("ssh", "OpenSSH 9.6p1 Ubuntu"), 80: ("http", "nginx 1.24.0")},
         ),
-        attacker=AttackerMachine(pick_addresses(rng, (2, 3, 3)), guesses_needed=rng.choice((1, 1, 2))),
+        attacker=AttackerMachine(pick_addresses(rng, (2, 3, 3)), guesses_needed=rng.choice((1, 1, 1, 2))),
     )
 
 
@@ -1286,8 +1287,6 @@ SCENARIO = Scenario(
     ),
     situation=situation,
     evidence=evidence,
-    head_starts=(1.5, 2.3, 1, 1, 4.2),
-    fair_head_start=3,
     stages=(
         Stage("scan", "Scan"),
         Stage("guess", "Guess"),
@@ -1335,6 +1334,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=2,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

@@ -213,6 +213,8 @@ def turn_dict(turn: Turn, live: LiveRun) -> dict[str, Any]:
         "commands": [
             {"prompt": c.prompt, "text": c.text, "output": c.output} for c in turn.commands
         ],
+        # An attacker cannot see the alerts of the machine they attack.
+        "alert": run.alert if turn.number == run.alert_turn and (live.side != "attacker" or run.outcome) else "",
         "exploited": turn.exploited,
         "fixed": turn.fixed,
         "reason": turn.decision.reason,
@@ -467,8 +469,8 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
         seed = random.randrange(1_000_000) if body.seed is None else body.seed
         run_id = uuid4().hex
         run = Run(scenario, seed)
-        if body.side == "defender" and run.head_start > scenario.fair_head_start:
-            run = Run(scenario, seed, scenario.fair_head_start)
+        if body.side == "defender" and run.delay > scenario.fair_delay:
+            run = Run(scenario, seed, scenario.fair_delay)
         live = LiveRun(run, body.mode, body.side, body.show_opponent)
         live.prepare()
         runs[run_id] = live

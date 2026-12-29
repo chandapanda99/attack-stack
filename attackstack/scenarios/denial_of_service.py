@@ -239,6 +239,7 @@ ATTACKER_MOVES = (
         id="flood_line",
         typed=("floodctl start *traffic*",),
         side="attacker",
+        alert="The traffic monitor shows far more traffic than usual.",
         title="Flood the shop's line",
         seconds=600,
         stage="flood",
@@ -260,6 +261,7 @@ ATTACKER_MOVES = (
         id="flood_pages",
         typed=("floodctl start *requests*",),
         side="attacker",
+        alert="The traffic monitor shows far more traffic than usual.",
         title="Flood the slow page",
         seconds=600,
         stage="pages",
@@ -663,9 +665,9 @@ def situation(w: ShopWorld, side: Side) -> list[str]:
 
 def new_world(rng: random.Random) -> ShopWorld:
     return ShopWorld(
-        line_holds=rng.random() < 0.57,
+        line_holds=rng.random() < 0.52,
         server_copes=rng.random() < 0.5,
-        rented=rng.choice((4, 5, 6, 7, 8, 9)),
+        rented=rng.choice((5, 6, 7, 8, 9)),
         spare_bots=rng.choice((0, 1, 2)),
     )
 
@@ -694,8 +696,6 @@ SCENARIO = Scenario(
     asset_lost_word="Down",
     defender_prompt=ADMIN,
     cleanup_turns=4,
-    head_starts=(1, 1, 1),
-    fair_head_start=1,
     stages=(
         Stage("look", "Slow page"),
         Stage("bots", "Rent devices"),
@@ -730,6 +730,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

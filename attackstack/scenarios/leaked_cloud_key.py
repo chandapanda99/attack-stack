@@ -214,6 +214,7 @@ ATTACKER_MOVES = (
         id="test_key",
         typed=("aws sts get-caller-identity leaked",),
         side="attacker",
+        alert="The cloud monitor saw a key being used from an address it does not know.",
         title="Test the key",
         seconds=5,
         stage="test",
@@ -421,7 +422,7 @@ DEFENDER_MOVES = (
         seconds=12,
         available=lambda w: True,
         run=_read_trail,
-        weight=lambda w: 1.5 if w.attack_seen else 5,
+        weight=lambda w: 1 if w.attack_seen else 3,
         why="Every use of a key leaves a line here, with the address it came from.",
         next_step="Turn off whatever key the stranger is using.",
         guide="Shows what each account did since the last look, and from where. It does not record files being read.",
@@ -467,7 +468,7 @@ DEFENDER_MOVES = (
         vulnerabilities=("live_key",),
         available=lambda w: w.attack_seen and w.key_active,
         run=_revoke_key,
-        weight=lambda w: 9,
+        weight=lambda w: 7,
         why="Anyone in the world can use this key. It has to stop working now.",
         next_step="Look for anything it created.",
         guide="Makes the leaked key useless everywhere at once. An account the attacker created with it keeps working.",
@@ -656,8 +657,8 @@ def situation(w: CloudWorld, side: Side) -> list[str]:
 def new_world(rng: random.Random) -> CloudWorld:
     return CloudWorld(
         addresses=pick_addresses(rng, (1,)),
-        quarantined=rng.random() < 0.2,
-        large_store=rng.random() < 0.4,
+        quarantined=rng.random() < 0.1,
+        large_store=rng.random() < 0.1,
     )
 
 
@@ -683,8 +684,6 @@ SCENARIO = Scenario(
     asset="Customer files",
     defender_prompt=ADMIN,
     cleanup_turns=12,
-    head_starts=(1, 2, 3.5),
-    fair_head_start=1,
     stages=(
         Stage("find", "Find the key"),
         Stage("test", "Test it"),
@@ -725,6 +724,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

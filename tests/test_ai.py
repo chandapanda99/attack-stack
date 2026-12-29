@@ -43,6 +43,7 @@ def pick(move, plan="Next, guess the password."):
 async def test_the_ai_chooses_and_its_plan_comes_back_next_turn(store, local_ai):
     client, _ = answering(pick("scan"))
     run = Run(SSH, 1, 0)
+    run.alert_turn = 0
     decision = await Players(store, client).choose(run)
     assert (decision.move_id, decision.chosen_by, decision.fallback) == ("scan", "Test AI", None)
     run.play(decision)
@@ -61,6 +62,7 @@ async def test_each_side_is_only_told_what_it_has_seen():
 
 def test_the_agent_is_told_what_moves_do_and_what_came_of_them():
     run = Run(SSH, 1, 0)
+    run.alert_turn = 0
     prompt = turn_prompt(run, "attacker")
     assert SSH.move("scan").guide in prompt and SSH.move("scan").lesson not in prompt
     run.play(Decision("scan", "", ""))
@@ -81,6 +83,7 @@ async def test_the_answer_format_lists_only_the_possible_moves(store, local_ai):
 
 def test_a_failed_attack_is_not_explained_as_if_it_had_worked():
     run = Run(SCENARIOS["web-shell"], 1, 0)
+    run.alert_turn = 0
     run.play(Decision("find_form", "", ""))
     run.play(Decision("restart_site", "", ""))
     run.world.any_file_type = False
@@ -358,6 +361,7 @@ async def test_a_blocked_player_is_not_asked_again_in_that_run(store, local_ai):
     asked = []
     players = Players(store, AIClient(lambda connection, key: FunctionModel(reply)))
     run = Run(SSH, 1, 0)
+    run.alert_turn = 0
     first = run.play(await players.choose(run)).decision
     assert "cyber_policy" in first.fallback
     assert run.play(await players.choose(run)).decision.chosen_by == "Test AI"

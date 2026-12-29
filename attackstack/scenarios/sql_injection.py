@@ -269,6 +269,7 @@ ATTACKER_MOVES = (
         id="blind_test",
         typed=(f"curl|wget ~{SITE}/search[?]q=*sleep*",),
         side="attacker",
+        alert="The website's monitor flagged a search that took far too long.",
         title="Test the search box without errors",
         seconds=20,
         technique=EXPLOIT,
@@ -288,6 +289,7 @@ ATTACKER_MOVES = (
         id="list_tables",
         typed=(f"sqlmap {SITE}/search* --tables|--dbs|--schema",),
         side="attacker",
+        alert="The website's monitor flagged a search that contains database commands.",
         title="List the database tables",
         seconds=25,
         stage="inject",
@@ -917,8 +919,6 @@ SCENARIO = Scenario(
     asset="Customer records",
     defender_prompt=ADMIN,
     cleanup_turns=8,
-    head_starts=(4.5, 3, 2.5),
-    fair_head_start=1,
     stages=(
         Stage("probe", "Test"),
         Stage("inject", "Inject"),
@@ -966,6 +966,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

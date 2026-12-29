@@ -52,6 +52,8 @@ class Result:
     worked: bool
     commands: list[Command]
     summary: str
+    # What the defender's monitoring reports, when this result sets off an alert that the move does not always set off.
+    alert: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,9 @@ class Move:
     vulnerabilities: tuple[str, ...] = ()
     # What a person can type to make this move. See `shell.matches` for the format.
     typed: tuple[str, ...] = ()
+    # Attacker: what the defender's monitoring reports when this move is made, whether it works or not. Empty for a quiet
+    # move. It says that something is wrong, never who did it or how far they got.
+    alert: str = ""
     # Says why a typed command misses its target, or None when it is right.
     check_typed: Callable[[World, str], str | None] | None = None
     # A weak idea, offered only to people. Agents and the built-in rules never see it.
@@ -117,11 +122,13 @@ class Scenario:
     max_turns: int = 40
     # Turns the defender gets to clean up once the attacker has run out of options.
     cleanup_turns: int = 6
-    # How often the attacker gets 0, 1, 2 and so on extra moves before the defender starts. A real intruder
-    # is rarely noticed at once. The defender is never told.
-    head_starts: tuple[float, ...] = (1,)
-    # The longest head start when a person defends. It leaves them at least two moves: one to look and one to act.
-    fair_head_start: int = 0
+    # The attacker works alone until a move raises an alert. This is how often it then gets 0, 1, 2 and so on more moves
+    # before somebody looks at the alert. The defender is never told.
+    delays: tuple[float, ...] = (1,)
+    # The longest delay when a person defends. It leaves them at least two moves: one to look and one to act.
+    fair_delay: int = 0
+    # How many more moves the delay in a new scenario may last. Obstacles slow the attacker down, and this makes up for it.
+    spare_delay: int = 0
     # Who is attacked and what is at stake, when the scenario was written for this run.
     story: str = ""
     _by_id: dict[str, Move] = field(init=False, repr=False, default_factory=dict)

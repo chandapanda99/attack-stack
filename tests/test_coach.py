@@ -37,7 +37,7 @@ def test_patterns_match_parts_in_any_order(line, fits):
 @every_attack
 def test_typing_the_command_the_app_shows_makes_that_move(scenario):
     seen = set()
-    for seed in range(40):
+    for seed in range(120):
         run = Run(scenario, seed)
         while run.outcome is None:
             for move in coach.possible(run):
@@ -78,6 +78,7 @@ def test_trying_moves_out_does_not_touch_the_run():
 def defending() -> Run:
     """The attacker is in, and the defender has read the login log."""
     run = Run(SSH, 1, 0)
+    run.alert_turn = 0
     run.world.attacker.guesses_needed = 2
     guessing = ("scan", "list_sessions", "guess_password", "list_sessions", "guess_password", "list_sessions")
     for move in (*guessing, "log_in", "read_ssh_log", "look_for_sudo"):
@@ -115,6 +116,7 @@ def test_other_commands_get_an_answer(line, answer):
 
 def test_a_command_without_a_reason_yet_is_not_a_move():
     run = Run(SSH, 1, 0)
+    run.alert_turn = 0
     run.play(Decision("scan", "", ""))
     reply = coach.interpret(run, "sudo passwd -l deploy")
     assert isinstance(reply, coach.Reply) and "not now" in reply.note
@@ -128,6 +130,7 @@ def test_a_hint_gives_the_idea_first_and_then_the_command():
 
 def test_a_weak_idea_is_never_rated_best():
     run = Run(SCENARIOS["web-shell"], 5, 0)
+    run.alert_turn = 0
     run.play(Decision("find_form", "", ""))
     run.play(Decision("read_programs", "", ""))
     ratings = coach.rate(run)

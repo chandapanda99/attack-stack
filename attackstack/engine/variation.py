@@ -78,6 +78,12 @@ class Obstacle:
     send: Callable[[World, str], tuple[str, Result | None]] = lambda w, text: (text, None)
     # What a refused attempt leaves in the logs.
     trace: Callable[[World], None] = lambda w: None
+    # What the defender's monitoring reports about a refused attempt, if this protection reports it.
+    alert: str = ""
+    # How many moves it adds after the first alert, when that is not the same as `costs`. It is fewer when the attacker gets
+    # around it unnoticed, and more when a refused attempt sets off the alert earlier than usual.
+    # An obstacle that can be avoided needs this too, if the way around it is longer.
+    after_alert: int | None = None
     # What else the defender gains with the fix.
     close: Callable[[World], None] = lambda w: None
     # What else the attacker gains by getting around it.
@@ -158,9 +164,11 @@ def vary(
     def situation(w: World, side: Side) -> list[str]:
         return scenario.situation(w, side) + [fact for o in obstacles for fact in _facts(o, w, side)]
 
-    # The shortest way to win takes this many more moves, so a head start can be that much longer. Any longer, and the attack
-    # could be over before the defender moves.
-    longer = sum(o.costs for o in obstacles if o.unavoidable) + sum(g.slows for g in guardrails)
+    # After the alert, the shortest way to win takes this many more moves, so the defender can come in that much later. Any
+    # later, and the attack could be over before the defender moves.
+    longer = sum(g.slows for g in guardrails)
+    for o in obstacles:
+        longer += (o.costs if o.unavoidable else 0) if o.after_alert is None else o.after_alert
     return replace(
         scenario,
         stages=tuple(stages),
@@ -177,8 +185,8 @@ def vary(
         ),
         max_turns=scenario.max_turns + 4 * len(obstacles),
         cleanup_turns=scenario.cleanup_turns + 2 * len(obstacles),
-        fair_head_start=scenario.fair_head_start + longer,
-        head_starts=(*scenario.head_starts, *[scenario.head_starts[-1]] * longer),
+        fair_delay=scenario.fair_delay + longer,
+        delays=(*scenario.delays, *[scenario.delays[-1]] * (longer + scenario.spare_delay)),
     )
 
 
@@ -209,7 +217,8 @@ def _blocked(move: Move, o: Obstacle) -> Move:
         # The first command the move would have used, tried out on nothing.
         text = _first_command(move, w)
         o.trace(w)
-        return Result(False, [Command(text.text, o.error, text.prompt)], o.given_up if o.id in state.given_up else o.refusal)
+        summary = o.given_up if o.id in state.given_up else o.refusal
+        return Result(False, [Command(text.text, o.error, text.prompt)], summary, o.alert)
 
     return replace(move, available=available, run=run)
 
@@ -283,20 +292,21 @@ TARGET = 0.42
 MARGIN = 0.1
 # Both sides must really be able to win.
 FEWEST_DEFENDER_WINS = 0.1
-# No single length of head start may be this common, or runs would all open the same way.
+# No single delay may be this common, or runs would all open the same way.
 MOST_COMMON = 0.65
 
 
 class Unfair(ValueError):
-    """No choice of head starts makes this scenario fair."""
+    """No choice of delays makes this scenario fair."""
 
 
 @dataclass(frozen=True)
 class Odds:
     """How a scenario turns out when the built-in rules play both sides."""
 
-    # How often each head start happens. These come as close to the wanted odds as this scenario allows.
-    head_starts: tuple[float, ...]
+    # How often each delay between the alert and the defender happens. These come as close to the wanted odds as this
+    # scenario allows.
+    delays: tuple[float, ...]
     # The share of runs that the attacker wins.
     attacker: float
     # The side that wins too easily, or None when it is fair.
@@ -304,9 +314,9 @@ class Odds:
 
 
 def balance(scenario: Scenario, target: float = TARGET, games: int = 100) -> Odds:
-    """Choose how often each head start happens, so that the attacker wins about this share of runs."""
+    """Choose how often each delay after the alert happens, so that the attacker wins about this share of runs."""
     wins, held = [], 0
-    for length in range(len(scenario.head_starts)):
+    for length in range(len(scenario.delays)):
         outcomes = [_finish(scenario, seed, length) for seed in range(games)]
         wins.append(outcomes.count("attacker") / games)
         held += outcomes.count("defender")
@@ -314,10 +324,11 @@ def balance(scenario: Scenario, target: float = TARGET, games: int = 100) -> Odd
     def odds(weights: Sequence[float]) -> float:
         return sum(w * p for w, p in zip(weights, wins, strict=True)) / sum(weights)
 
-    # A larger tilt makes long head starts more common.
+    # A larger tilt makes long delays more common.
     tilts = [1.25**n for n in range(-14, 15)]
-    choices = [tuple(w * tilt**length for length, w in enumerate(scenario.head_starts)) for tilt in tilts]
-    choices = [weights for weights in choices if max(weights) <= MOST_COMMON * sum(weights)]
+    choices = [tuple(w * tilt**length for length, w in enumerate(scenario.delays)) for tilt in tilts]
+    if len(wins) > 1:
+        choices = [weights for weights in choices if max(weights) <= MOST_COMMON * sum(weights)]
     best = min(choices, key=lambda weights: abs(odds(weights) - target))
     favors: Side | None = None
     if odds(best) < target - MARGIN:
@@ -327,8 +338,8 @@ def balance(scenario: Scenario, target: float = TARGET, games: int = 100) -> Odd
     return Odds(tuple(round(w / sum(best), 4) for w in best), odds(best), favors)
 
 
-def _finish(scenario: Scenario, seed: int, head_start: int) -> str | None:
-    run = Run(scenario, seed, head_start)
+def _finish(scenario: Scenario, seed: int, delay: int) -> str | None:
+    run = Run(scenario, seed, delay)
     while run.outcome is None:
         run.play(rules.choose(run))
     return run.outcome

@@ -95,7 +95,7 @@ def build(base: Scenario, setting: Setting, picks: Picks, rng: random.Random, id
     ready = named(base, setting.words, picks, rng)
     return replace(
         ready,
-        head_starts=found.head_starts,
+        delays=found.delays,
         id=id_,
         name=f"{base.name}: {setting.organization}",
         story=setting.story,

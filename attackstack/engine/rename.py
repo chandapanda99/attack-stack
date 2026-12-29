@@ -72,7 +72,7 @@ def rename(scenario: Scenario, names: Mapping[str, str]) -> Scenario:
 
     def result(r: Result) -> Result:
         commands = [Command(say(c.text), align(say(c.output)), say(c.prompt)) for c in r.commands]
-        return Result(r.worked, commands, say(r.summary))
+        return Result(r.worked, commands, say(r.summary), say(r.alert))
 
     def move(m: Move) -> Move:
         check = m.check_typed
@@ -85,6 +85,7 @@ def rename(scenario: Scenario, names: Mapping[str, str]) -> Scenario:
             why=say(m.why),
             next_step=say(m.next_step),
             guide=say(m.guide),
+            alert=say(m.alert),
             typed=tuple(say(t) for t in m.typed),
             check_typed=check and (lambda w, line: (problem := check(w, back(line))) and say(problem)),
         )

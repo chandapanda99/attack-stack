@@ -15,6 +15,7 @@ export function turnFacts(turn, run) {
     ]);
     if (turn.vulnerabilities.length) facts.push(["Weakness", list(turn.vulnerabilities)]);
   }
+  if (turn.alert) facts.push(["First alert", turn.alert]);
   if (turn.fixed.length) facts.push(["Weakness fixed", list(turn.fixed)]);
   return h(
     "dl",

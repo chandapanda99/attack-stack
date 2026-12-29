@@ -253,6 +253,7 @@ ATTACKER_MOVES = (
         id="start_shell",
         typed=(f"curl|wget *{TARGET}/{FIRST}* c=id|c=whoami|*c=id|*c=whoami",),
         side="attacker",
+        alert="The server's monitor saw the website's own account run a command, which it normally never does.",
         title="Run a command through the file",
         seconds=4,
         stage="run",
@@ -839,8 +840,6 @@ SCENARIO = Scenario(
     asset="Applicants' records",
     defender_prompt=ADMIN,
     cleanup_turns=8,
-    head_starts=(4, 2.2, 1.6, 2.2),
-    fair_head_start=2,
     stages=(
         Stage("probe", "Find the form"),
         Stage("upload", "Upload"),
@@ -888,6 +887,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

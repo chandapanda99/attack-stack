@@ -276,6 +276,11 @@ def _no_root_logins(w: SshWorld) -> None:
     w.defender.root_key_logins = False
 
 
+def _common_password(w: SshWorld, rng: random.Random) -> None:
+    """The password is among the first ones that the attacker tries."""
+    w.attacker.guesses_needed = 1
+
+
 GUARDRAILS = (
     Guardrail(
         id="no_root_logins",
@@ -345,4 +350,5 @@ VARIATION = Variation(
             dict(server="wind01", user="meters", account_job="collects the readings", people="households", person="household"),
         ),
     ),
+    make_up=_common_password,
 )

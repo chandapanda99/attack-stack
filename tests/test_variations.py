@@ -47,8 +47,8 @@ def with_obstacle(attack: str, obstacle: str):
     return vary(SCENARIOS[attack], [o for o in variation.obstacles if o.id == obstacle], [], variation.make_up)
 
 
-def finish(scenario, seed: int, head_start: int | None = None) -> Run:
-    run = Run(scenario, seed, head_start)
+def finish(scenario, seed: int, delay: int | None = None) -> Run:
+    run = Run(scenario, seed, delay)
     while run.outcome is None:
         assert run.options(), "a side was asked to move with nothing to do"
         run.play(choose(run))
@@ -132,7 +132,7 @@ def test_the_commands_of_a_new_scenario_can_be_typed(attack):
 def test_the_attack_is_never_over_before_the_defender_can_move(attack):
     for seed in range(120):
         scenario, _ = varied(attack, seed, names=False)
-        run = Run(scenario, seed, len(scenario.head_starts) - 1)
+        run = Run(scenario, seed, len(scenario.delays) - 1)
         while run.to_move == "attacker" and run.outcome is None:
             run.play(choose(run))
         assert run.outcome is None
@@ -145,7 +145,7 @@ def test_a_person_defending_still_gets_two_moves(attack):
     fewest = 99
     for seed in range(60):
         scenario, _ = varied(attack, seed, names=False)
-        run = Run(scenario, seed, scenario.fair_head_start)
+        run = Run(scenario, seed, scenario.fair_delay)
         for name, value in LUCKY_WORLD.get(attack, {}).items():
             setattr(run.world, name, value)
         if attack == "phishing":
@@ -164,7 +164,7 @@ def test_a_new_scenario_is_fair_and_its_opening_varies(attack):
     variation, rng = VARIATIONS[attack], random.Random(attack)
     scenario, picks = build_fair(SCENARIOS[attack], variation.prepared[0], [], rng, "new")
     assert len(picks.obstacles) == OBSTACLES
-    assert max(scenario.head_starts) <= MOST_COMMON
+    assert max(scenario.delays) <= MOST_COMMON
     wins = sum(finish(scenario, seed).outcome == "attacker" for seed in range(1000, 1400)) / 400
     # A little more room than the balancing leaves, because these are other games.
     assert abs(wins - variation.target) <= MARGIN + 0.07
@@ -209,9 +209,9 @@ def test_names_change_once_and_keep_the_grammar():
 
 def test_new_scenarios_leave_the_standard_one_alone():
     base = SCENARIOS["web-shell"]
-    before = (base.stages, base.moves, base.head_starts, base.attacker_brief)
+    before = (base.stages, base.moves, base.delays, base.attacker_brief)
     build(base, VARIATIONS["web-shell"].prepared[0], Picks(("upload_scanner", "old_settings")), random.Random(1), "new")
-    assert before == (base.stages, base.moves, base.head_starts, base.attacker_brief)
+    assert before == (base.stages, base.moves, base.delays, base.attacker_brief)
 
 
 # Written by an AI

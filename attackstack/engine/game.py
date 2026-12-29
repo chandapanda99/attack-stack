@@ -13,6 +13,10 @@ from .world import Side, World, other
 Outcome = Literal["defender", "attacker", "partial", "unresolved"]
 
 
+# What brings the defender in when the attacker wastes its time instead of setting off an alert.
+ROUTINE_CHECK = "A routine check found activity that nobody at work can explain."
+
+
 class IllegalMove(ValueError):
     """The chosen move is not possible right now."""
 
@@ -56,8 +60,8 @@ class Run:
 
     scenario: Scenario
     seed: int
-    # Extra moves the attacker makes before the defender's first. Drawn from the seed when left out.
-    head_start: int | None = None
+    # Moves the attacker still gets after the first alert, before somebody looks at it. Drawn from the seed when left out.
+    delay: int | None = None
     rng: random.Random = field(init=False)
     world: World = field(init=False)
     turns: list[Turn] = field(init=False, default_factory=list)
@@ -73,6 +77,9 @@ class Run:
     contained_at: int | None = field(init=False, default=None)
     # Each player and the id of the AI service whose safety check blocked it. It is not asked again in this run.
     blocked: set[tuple[str, str]] = field(init=False, default_factory=set)
+    # The first alert the attacker set off, and the number of that turn.
+    alert: str = field(init=False, default="")
+    alert_turn: int | None = field(init=False, default=None)
     _cleanup_left: int = field(init=False)
 
     def __post_init__(self) -> None:
@@ -80,10 +87,10 @@ class Run:
         self.world = self.scenario.new_world(self.rng)
         self.plans = {"attacker": "", "defender": ""}
         self._cleanup_left = self.scenario.cleanup_turns
-        if self.head_start is None:
-            chances = self.scenario.head_starts
+        if self.delay is None:
+            chances = self.scenario.delays
             # Its own draw, so it does not change the rest of the run.
-            self.head_start = random.Random(f"{self.seed}/head start").choices(range(len(chances)), chances)[0]
+            self.delay = random.Random(f"{self.seed}/delay").choices(range(len(chances)), chances)[0]
 
     # What a player may see
 
@@ -91,7 +98,14 @@ class Run:
         return self.scenario.available(self.world, self.to_move)
 
     def situation(self, side: Side) -> list[str]:
-        return self.scenario.situation(self.world, side)
+        return [*self._alert_facts(side), *self.scenario.situation(self.world, side)]
+
+    def _alert_facts(self, side: Side) -> list[str]:
+        if side == "defender":
+            return [f"The first alert: {self.alert}"] if self.alert else []
+        if self.alert:
+            return ["You have probably set off an alert, so expect the defender to act."]
+        return ["Nothing you have done so far should have set off an alert."] if self.turns else []
 
     def history(self, side: Side) -> list[Turn]:
         """Only this side's own turns. Neither side can see the other's terminal."""
@@ -146,6 +160,9 @@ class Run:
         )
         self.turns.append(turn)
         self.plans[move.side] = decision.plan
+        if move.side == "attacker" and self.alert_turn is None:
+            self.alert = result.alert or move.alert or (ROUTINE_CHECK if move.decoy else "")
+            self.alert_turn = turn.number if self.alert else None
         self._update_times()
         self._next_turn(move.side)
         return turn
@@ -164,8 +181,7 @@ class Run:
             return
         if self.attacker_done:
             self._cleanup_left -= 1
-        unnoticed = moved == "attacker" and len(self.turns) <= self.head_start
-        self.to_move = "defender" if self.attacker_done else moved if unnoticed else other(moved)
+        self.to_move = "defender" if self.attacker_done else moved if self._works_alone() else other(moved)
         if self.to_move == "attacker" and not self.options():
             self.attacker_done = True
             self.to_move = "defender"
@@ -173,6 +189,12 @@ class Run:
             self.outcome = self._final_outcome()
         elif len(self.turns) >= self.scenario.max_turns:
             self.outcome = self._final_outcome()
+
+    def _works_alone(self) -> bool:
+        """The defender comes in after the first alert, or a little later when nobody looks at it at once."""
+        if any(t.side == "defender" for t in self.turns):
+            return False
+        return self.alert_turn is None or len(self.turns) < self.alert_turn + self.delay
 
     def _work_left(self) -> bool:
         """True while something the attacker used or damaged is still unfixed."""

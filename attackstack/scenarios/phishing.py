@@ -283,6 +283,7 @@ ATTACKER_MOVES = (
         id="send_emails",
         typed=("sendmail|mutt|mail *invoice*",),
         side="attacker",
+        alert="Staff are reporting a suspicious email.",
         title="Email the staff",
         seconds=30,
         stage="email",
@@ -369,7 +370,7 @@ ATTACKER_MOVES = (
         vulnerabilities=("outside_forwarding",),
         available=lambda w: w.can_connect() and _inside(w) and not (w.rule_planted or w.rule_refused or w.mailbox_refused),
         run=_add_rule,
-        weight=lambda w: 3,
+        weight=lambda w: 12,
         why="A forwarding rule keeps working after they throw me out.",
         next_step="Copy the mailbox, or let the mail come to me.",
         guide=(
@@ -608,7 +609,7 @@ DEFENDER_MOVES = (
         seconds=8,
         available=lambda w: bool(w.seen & {"login", "prompts", "mail"}),
         run=_check_rules,
-        weight=lambda w: 0.5 if w.rule_found else 3,
+        weight=lambda w: 1 if w.rule_found else 6,
         why="Intruders like to leave a rule that keeps sending them mail.",
         next_step="Remove any rule nobody recognizes.",
         guide="Shows rules that send mail outside the company. Such a rule keeps working after a password reset.",
@@ -909,8 +910,6 @@ SCENARIO = Scenario(
     asset="Customer mail",
     defender_prompt=ADMIN,
     cleanup_turns=12,
-    head_starts=(1, 1, 1),
-    fair_head_start=1,
     stages=(
         Stage("page", "Fake page"),
         Stage("email", "Emails"),
@@ -958,6 +957,7 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
+    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

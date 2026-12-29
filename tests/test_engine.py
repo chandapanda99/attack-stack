@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from attackstack.engine.game import Decision, IllegalMove, Run
@@ -11,6 +13,8 @@ SSH = SCENARIOS["ssh-password-guessing"]
 def start(seed: int = 1) -> Run:
     """A run where the password takes two rounds to guess and the attacker has two spare addresses."""
     run = Run(SSH, seed, 0)
+    # The defender is already on guard, so the sides take turns from the start.
+    run.alert_turn = 0
     run.world.attacker.addresses = ["192.0.2.10", "192.0.2.44", "192.0.2.91"]
     run.world.attacker.guesses_needed = 2
     return run
@@ -169,19 +173,37 @@ def test_every_run_ends_and_the_figures_add_up():
     assert {"defender", "attacker", "partial"} <= outcomes
 
 
-def test_a_head_start_gives_the_attacker_extra_opening_moves_only():
-    run = Run(SSH, 1, 2)
+def test_the_attacker_works_alone_until_the_first_alert():
+    run = Run(SSH, 1, 0)
     run.world.attacker.guesses_needed = 3
-    play(run, "scan", "guess_password", "guess_password")
-    assert run.to_move == "defender"
-    play(run, "read_ssh_log")
-    assert run.to_move == "attacker"
+    play(run, "scan")
+    assert run.to_move == "attacker" and not run.alert
+    assert not any("alert" in fact for fact in run.situation("defender"))
     play(run, "guess_password")
+    assert run.to_move == "defender" and run.alert_turn == 2
+    assert f"The first alert: {run.alert}" in run.situation("defender")
+    play(run, "read_ssh_log", "guess_password")
+    assert run.to_move == "defender" and run.alert_turn == 2
+
+
+def test_somebody_can_be_late_to_look_at_the_alert():
+    run = Run(SSH, 1, 2)
+    run.world.attacker.guesses_needed = 1
+    play(run, "scan", "guess_password", "log_in", "look_for_sudo")
+    assert run.to_move == "defender"
+    play(run, "read_ssh_log", "become_root")
     assert run.to_move == "defender"
 
 
-def test_the_head_start_comes_from_the_seed_and_changes_nothing_else():
-    runs = [Run(SSH, seed) for seed in range(300)]
-    assert {run.head_start for run in runs} == {0, 1, 2, 3, 4}
-    assert [run.head_start for run in runs] == [Run(SSH, seed).head_start for seed in range(300)]
-    assert all(run.world == Run(SSH, run.seed, 0).world for run in runs)
+def test_a_weak_idea_that_wastes_time_also_brings_the_defender_in():
+    run = Run(SSH, 1, 0)
+    play(run, "look_up_owner")
+    assert run.to_move == "defender" and run.alert
+
+
+def test_the_delay_comes_from_the_seed_and_changes_nothing_else():
+    slow = replace(SSH, delays=(1, 1, 1))
+    runs = [Run(slow, seed) for seed in range(300)]
+    assert {run.delay for run in runs} == {0, 1, 2}
+    assert [run.delay for run in runs] == [Run(slow, seed).delay for seed in range(300)]
+    assert all(run.world == Run(slow, run.seed, 0).world for run in runs)

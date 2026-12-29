@@ -1,6 +1,6 @@
 # Attack Stack
 
-Attack Stack plays out a cyberattack between two simulated machines. An attacker and a defender take turns, though the attacker may get a head start. You see every command,
+Attack Stack plays out a cyberattack between two simulated machines. An attacker and a defender take turns once the attacker has set off an alert. You see every command,
 the weakness each attack uses, how the defender responds, and how it ends.
 
 Both machines are simulated. The app never scans, attacks or changes a real system.
@@ -27,7 +27,19 @@ Your browser opens at http://127.0.0.1:8470. Use `--port` to pick another port, 
 
 Each attack has its own odds, and no two runs start quite alike: a password may be harder to crack, or the attacker may have fewer spare addresses.
 
-The attacker often gets a head start of up to four extra moves, because real intruders are rarely noticed at once. An agent that defends is never told how long it was.
+The attacker works alone until one of its moves sets off an alert, because a real defender has no reason to look before then. So the head start depends on the attack:
+
+| Attack                 | Moves nobody notices                                                      | What sets off the alert |
+|------------------------|---------------------------------------------------------------------------|-------------------------|
+| SSH password guessing  | Scanning for open services                                                | Many failed logins |
+| SQL injection          | Trying an odd search                                                      | A search that contains database commands or takes far too long |
+| Web shell              | Finding the upload form and uploading the program                         | The website's own account runs a command |
+| Ransomware             | Signing in with the stolen password, looking around, sometimes adding a key | A new program on the server, or a change to the backups |
+| Phishing               | Making the fake login page                                                | Staff report the email |
+| Leaked cloud key       | Finding the key in public code                                            | The key is used from an unknown address |
+| Denial of service      | Renting devices, sometimes looking for a slow page                        | The flood itself |
+
+The defender is told what the alert was, but not how long the attacker had been at work. A move that only wastes the attacker's time also brings the defender in.
 
 ### Where the newer odds come from
 
@@ -35,9 +47,9 @@ The odds of the last three attacks follow published figures. These are the share
 
 | Attack            | Attacker wins | Based on |
 |-------------------|---------------|----------|
-| Denial of service | 23%           | A [Kaspersky survey](https://media.kasperskydaily.com/wp-content/uploads/sites/92/2019/02/19082456/IT_Risks_Survey_Report_Threat_of_DDoS_Attacks.pdf) of companies: 24% of attacks made a service completely unavailable |
+| Denial of service | 24%           | A [Kaspersky survey](https://media.kasperskydaily.com/wp-content/uploads/sites/92/2019/02/19082456/IT_Risks_Survey_Report_Threat_of_DDoS_Attacks.pdf) of companies: 24% of attacks made a service completely unavailable |
 | Leaked cloud key  | 44%           | Our estimate of 43%: 59% of leaked test keys were used ([Clutch Security's test](https://www.clutch.security/blog/the-day-we-unveiled-the-secret-rotation-illusion), as [reported here](https://galacticnaut.substack.com/p/gone-in-60-seconds-your-api-keys-in-flight)), and 73% of cloud incidents went after data ([Google](https://services.google.com/fh/files/misc/cloud_threat_horizons_report_h12026.pdf)) |
-| Phishing          | 40%           | Real rates for each step, listed below. No published figure covers a whole campaign |
+| Phishing          | 39%           | Real rates for each step, listed below. No published figure covers a whole campaign |
 
 In phishing, each step has its own chance:
 
@@ -59,7 +71,7 @@ has a weakness that the attacker can use and the defender can fix. **Standard** 
 If you choose an AI service for **New scenarios** in AI settings, it invents the organization, story and names, and picks the obstacles from the app's
 list. It never writes commands or rules, and the app checks its answer. Without a service, or if the service fails, the app combines a prepared setting with random obstacles.
 
-Before a new scenario starts, the app plays it hundreds of times with the built-in rules and adjusts the attacker's head start until the odds are close to
+Before a new scenario starts, the app plays it hundreds of times with the built-in rules. Extra obstacles slow the attacker down, so the defender may look at the alert a few moves late. The app adjusts how often that happens until the odds are close to
 that attack's usual ones. Mixes that cannot be made fair are left out. This usually takes a few seconds.
 
 On the results page, **Play again** repeats the same scenario and **Play a new scenario** makes another one.
@@ -90,7 +102,7 @@ Pick one under **How to play** on the start screen:
   does nothing here does not use up your turn. You can ask for a hint.
 
 When you play a side, an agent plays the other one. Its moves stay secret until the run ends, unless you choose **Shown** on the start screen.
-When you defend, a head start counts as one secret turn until the run ends, and it is short enough to leave you at least two moves.
+When you defend, everything the attacker did before you start counts as one secret turn until the run ends. You always get at least two moves.
 The results compare your moves with stronger ones.
 
 ## Let AI agents play
@@ -168,11 +180,12 @@ for the agents to read before choosing, and a `lesson` for afterwards. It also l
 type for it (`typed`, described in `engine/shell.py`). A few weak ideas (`decoy`) are offered only to
 people.
 
-Three settings shape an attack's odds:
+These settings shape an attack's odds:
 
 - **`weight`** on each move is how strongly the built-in rules prefer it. AI agents never see it.
-- **`head_starts`** is how often the attacker gets 0, 1, 2 and so on extra opening moves. Leave it out for none.
-- **`fair_head_start`** is the longest head start when a person defends.
+- **`alert`** on an attacker's move is what the defender's monitoring reports. The first one ends the head start. Leave it out for a quiet move.
+- **`delays`** is how often the attacker gets 0, 1, 2 and so on more moves before somebody looks at the alert. Leave it out for none.
+- **`fair_delay`** is the longest delay when a person defends, and **`spare_delay`** is how much longer it may last in new scenarios.
 
 The tests check that built-in attackers win between 25% and 57% of runs, and that a person who defends
 always gets two moves. For that second check, add the new attack's shortest route to `QUICKEST` in

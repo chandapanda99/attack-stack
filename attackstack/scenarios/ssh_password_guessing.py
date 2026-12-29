@@ -980,7 +980,7 @@ DEFENDER_MOVES = (
         vulnerabilities=("open_ssh",),
         available=lambda w: w.defender_knows.attack_seen and w.defender.open_to_everyone(),
         run=_office_only,
-        weight=lambda w: 1.2 if w.defender_knows.accepted_logins_from else 0.3,
+        weight=lambda w: 5,
         why="Nobody outside the office needs SSH on this server.",
         next_step="Close anything the attacker already has open.",
         guide=(
@@ -1002,7 +1002,7 @@ DEFENDER_MOVES = (
         vulnerabilities=("weak_password",),
         available=lambda w: bool(w.defender_knows.accepted_logins_from) and not _account(w).locked,
         run=_lock_account,
-        weight=lambda w: 4 if USER in w.defender_knows.sessions else 1,
+        weight=lambda w: 10,
         why=f"The {USER} account is in the wrong hands, so nobody should be able to use it.",
         next_step="Find out what they did while they were inside.",
         guide=(
@@ -1257,7 +1257,7 @@ def new_world(rng: random.Random) -> SshWorld:
             secret_file=SECRET,
             services={22: ("ssh", "OpenSSH 9.6p1 Ubuntu"), 80: ("http", "nginx 1.24.0")},
         ),
-        attacker=AttackerMachine(pick_addresses(rng, (2, 3, 3)), guesses_needed=rng.choice((1, 1, 2, 3))),
+        attacker=AttackerMachine(pick_addresses(rng, (2, 3, 3)), guesses_needed=rng.choice((1, 1, 2))),
     )
 
 
@@ -1286,6 +1286,8 @@ SCENARIO = Scenario(
     ),
     situation=situation,
     evidence=evidence,
+    head_starts=(1.5, 2.3, 1, 1, 4.2),
+    fair_head_start=3,
     stages=(
         Stage("scan", "Scan"),
         Stage("guess", "Guess"),

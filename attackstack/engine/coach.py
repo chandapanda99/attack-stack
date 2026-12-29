@@ -30,7 +30,11 @@ def rate(run: Run) -> dict[str, float]:
     This looks at the true state, so it is hindsight. Show it only after the run.
     """
     side = run.to_move
-    return {move.id: sum(_trial(run, move, n, side) for n in range(TRIALS)) / TRIALS for move in possible(run)}
+    moves = possible(run)
+    ratings = {move.id: sum(_trial(run, move, n, side) for n in range(TRIALS)) / TRIALS for move in moves}
+    # Waiting can happen to pay off, but a weak idea is never the best advice.
+    best = max((ratings[m.id] for m in moves if not m.decoy), default=1.0)
+    return {move.id: min(ratings[move.id], best) if move.decoy else ratings[move.id] for move in moves}
 
 
 def _trial(run: Run, move: Move, seed: int, side: str) -> float:

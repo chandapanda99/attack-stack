@@ -195,7 +195,8 @@ export async function runScreen() {
       render();
       return null;
     }
-    const { turn, reply } = result;
+    const { turn, reply, shift } = result;
+    if (selected) selected += shift;
     if (turn) {
       hintText.replaceChildren();
       if (run.results) redrawTerminals();
@@ -444,7 +445,7 @@ export async function runScreen() {
     if (!run.side) {
       return [
         h("h2", {}, "The attacker moves first"),
-        h("p", {}, "Select Next turn to play each move, or choose Auto-play to let the run play by itself."),
+        h("p", {}, "It can make several moves before the defender starts. Select Next turn to play each move, or choose Auto-play to let the run play by itself."),
         h("p", {}, "Each move appears in a terminal above and is explained here. Select any move to read about it again."),
       ];
     }
@@ -452,6 +453,7 @@ export async function runScreen() {
       h("h2", {}, `You are the ${run.side}`),
       h("p", {}, run.scenario[`${run.side}_brief`]),
       h("p", {}, h("strong", {}, "Your goal: "), run.scenario[`${run.side}_goal`]),
+      run.side === "defender" && h("p", {}, "The attacker may already have been at work for a while."),
       h(
         "p",
         {},

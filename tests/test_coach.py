@@ -77,7 +77,7 @@ def test_trying_moves_out_does_not_touch_the_run():
 
 def defending() -> Run:
     """The attacker is in, and the defender has read the login log."""
-    run = Run(SSH, 1)
+    run = Run(SSH, 1, 0)
     run.world.attacker.guesses_needed = 2
     guessing = ("scan", "list_sessions", "guess_password", "list_sessions", "guess_password", "list_sessions")
     for move in (*guessing, "log_in", "read_ssh_log", "look_for_sudo"):
@@ -114,7 +114,7 @@ def test_other_commands_get_an_answer(line, answer):
 
 
 def test_a_command_without_a_reason_yet_is_not_a_move():
-    run = Run(SSH, 1)
+    run = Run(SSH, 1, 0)
     run.play(Decision("scan", "", ""))
     reply = coach.interpret(run, "sudo passwd -l deploy")
     assert isinstance(reply, coach.Reply) and "not now" in reply.note
@@ -124,3 +124,12 @@ def test_a_hint_gives_the_idea_first_and_then_the_command():
     run = defending()
     assert coach.hint(run, 1)["command"] is None
     assert not isinstance(coach.interpret(run, coach.hint(run, 2)["command"]), coach.Reply)
+
+
+def test_a_weak_idea_is_never_rated_best():
+    run = Run(SCENARIOS["web-shell"], 5, 0)
+    run.play(Decision("find_form", "", ""))
+    run.play(Decision("read_programs", "", ""))
+    ratings = coach.rate(run)
+    decoys = {m.id for m in run.scenario.moves if m.decoy}
+    assert max(ratings.values()) == max(v for k, v in ratings.items() if k not in decoys)

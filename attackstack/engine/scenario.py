@@ -117,6 +117,11 @@ class Scenario:
     max_turns: int = 40
     # Turns the defender gets to clean up once the attacker has run out of options.
     cleanup_turns: int = 6
+    # How often the attacker gets 0, 1, 2 and so on extra moves before the defender starts. A real intruder
+    # is rarely noticed at once. The defender is never told.
+    head_starts: tuple[float, ...] = (1,)
+    # The longest head start when a person defends. It leaves them at least two moves: one to look and one to act.
+    fair_head_start: int = 0
     _by_id: dict[str, Move] = field(init=False, repr=False, default_factory=dict)
 
     def __post_init__(self) -> None:

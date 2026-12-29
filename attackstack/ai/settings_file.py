@@ -65,7 +65,7 @@ class _File(BaseModel):
 class FileSettings:
     path: Path
     connections: list[Connection] = field(default_factory=list)
-    roles: dict[Role, str | None] = field(default_factory=lambda: dict.fromkeys(ROLES))
+    roles: dict[Role, str | None] = field(default_factory=lambda: dict.fromkeys(ROLES))  # type: ignore[bad-assignment]
     keys: dict[str, str] = field(default_factory=dict)
     # Why a service has no key, by connection id. Never what the file says in key_env.
     key_problems: dict[str, KeyProblem] = field(default_factory=dict)

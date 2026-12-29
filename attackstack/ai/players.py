@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from pydantic import BaseModel, Field, create_model
@@ -11,7 +12,8 @@ from ..engine.game import Decision, Run, Turn
 from ..engine.scenario import Move
 from ..engine.world import Side
 from ..scenarios import SCENARIOS
-from .client import AIClient, AIUnavailable, InvalidAnswer
+from ..scenarios.common import stamp
+from .client import AIClient, AIRefused, AIUnavailable, InvalidAnswer
 from .connections import Connection, SettingsStore
 
 Level = Literal["learning", "professional"]
@@ -25,6 +27,7 @@ SIMULATION = (
 RULES = (
     "How the game works: the two sides take turns, and one move is one turn, however many seconds it takes. "
     "The other side may act after each of your moves, and you are not told what it did. "
+    "The attacker sometimes gets several moves in before the defender starts, and neither side is told how many. "
     "Your terminal output is a record of the past, so anything you saw earlier may have changed since."
 )
 
@@ -78,7 +81,10 @@ EXPLAINING = (
 
 LEVEL = {
     "learning": "The reader is new to security. Use everyday words and explain any technical term the first time you use it.",
-    "professional": "The reader works in security. Be precise and brief, use standard terms, and mention relevant evidence or configuration.",
+    "professional": (
+        "The reader works in security. Be precise and brief, use standard terms, "
+        "and mention relevant evidence or configuration."
+    ),
 }
 
 
@@ -121,7 +127,7 @@ def turn_prompt(run: Run, side: Side) -> str:
     if history:
         lines = []
         for turn in history:
-            lines.append(f"[{turn.clock}s] {turn.move.title}")
+            lines.append(f"[{stamp(turn.clock)}] {turn.move.title}")
             for command in turn.commands:
                 lines.append(f"{command.prompt} {command.text}")
                 if command.output:
@@ -193,7 +199,7 @@ class Players:
         if connection is None:
             return rules.choose(run)
         try:
-            return await self.choose_with(connection, run)
+            return await self._unless_blocked(run, side, connection, lambda: self.choose_with(connection, run))
         except AIUnavailable as problem:
             decision = rules.choose(run)
             return Decision(decision.move_id, decision.reason, decision.plan, fallback=str(problem))
@@ -221,7 +227,9 @@ class Players:
         if connection is None:
             return ExplanationReply(explanation=prepared_explanation(turn))
         try:
-            return await self.explain_with(connection, run, turn, level)
+            return await self._unless_blocked(
+                run, "explainer", connection, lambda: self.explain_with(connection, run, turn, level)
+            )
         except AIUnavailable as problem:
             return ExplanationReply(explanation=prepared_explanation(turn), fallback=str(problem))
 
@@ -234,6 +242,18 @@ class Players:
             answer=Explanation,
         )
         return ExplanationReply(explanation=explanation, written_by=connection.name)
+
+    async def _unless_blocked[T](
+        self, run: Run, role: str, connection: Connection, ask: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Ask, unless a safety check already blocked this player in this run. Repeated blocks can limit the account."""
+        if (role, connection.id) in run.blocked:
+            raise AIRefused(f"A safety check at {connection.name} blocked an earlier request, so it is not asked again in this run.")
+        try:
+            return await ask()
+        except AIRefused:
+            run.blocked.add((role, connection.id))
+            raise
 
     async def test(self, connection: Connection) -> tuple[Decision, Explanation]:
         """Make one real choice and one real explanation. Raises AIUnavailable."""

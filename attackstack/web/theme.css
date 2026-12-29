@@ -52,14 +52,14 @@
     --radius-control: 4px;
     --radius-panel: 2px 14px;
 
-    --ground: #010a14;
-    --surface: #031428;
+    --ground: #010306;
+    --surface: #010c18;
     --ink: #e9eef3;
     --ink-soft: #adbfd6;
     --line: #284468;
-    --line-strong: #7590b4;
+    --line-strong: #323c46;
     --problem: #ffc24d;
-    --problem-ground: #3a2a0c;
+    --problem-ground: #2a1e07;
 
     /* The app's own controls. Violet is red and blue together, so it takes neither side. */
     --accent: #b478ff;
@@ -70,17 +70,17 @@
     --attacker: #ff1932;
     --attacker-text: #ff7683;
     --attacker-ground: #640a0f;
-    --defender: #64aafa;
+    --defender: #1973f5;
     --defender-text: #7db8fb;
-    --defender-ground: #0f374b;
-    --on-side: #051428;
+    --defender-ground: #03284b;
+    --on-side: #020408;
 
     /* The terminals */
-    --attacker-screen: #23080f;
+    --attacker-screen: #120507;
     --attacker-screen-ink: #fbeaec;
     --attacker-screen-soft: #e3adb3;
     --attacker-screen-mark: #ff8a95;
-    --defender-screen: #06233a;
+    --defender-screen: #030e1c;
     --defender-screen-ink: #e6f0fa;
     --defender-screen-soft: #a5c3df;
     --defender-screen-mark: #7fc0fb;

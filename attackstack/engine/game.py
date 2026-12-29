@@ -56,6 +56,8 @@ class Run:
 
     scenario: Scenario
     seed: int
+    # Extra moves the attacker makes before the defender's first. Drawn from the seed when left out.
+    head_start: int | None = None
     rng: random.Random = field(init=False)
     world: World = field(init=False)
     turns: list[Turn] = field(init=False, default_factory=list)
@@ -69,6 +71,8 @@ class Run:
     plans: dict[Side, str] = field(init=False)
     detected_at: int | None = field(init=False, default=None)
     contained_at: int | None = field(init=False, default=None)
+    # Each player and the id of the AI service whose safety check blocked it. It is not asked again in this run.
+    blocked: set[tuple[str, str]] = field(init=False, default_factory=set)
     _cleanup_left: int = field(init=False)
 
     def __post_init__(self) -> None:
@@ -76,6 +80,10 @@ class Run:
         self.world = self.scenario.new_world(self.rng)
         self.plans = {"attacker": "", "defender": ""}
         self._cleanup_left = self.scenario.cleanup_turns
+        if self.head_start is None:
+            chances = self.scenario.head_starts
+            # Its own draw, so it does not change the rest of the run.
+            self.head_start = random.Random(f"{self.seed}/head start").choices(range(len(chances)), chances)[0]
 
     # What a player may see
 
@@ -156,7 +164,8 @@ class Run:
             return
         if self.attacker_done:
             self._cleanup_left -= 1
-        self.to_move = "defender" if self.attacker_done else other(moved)
+        unnoticed = moved == "attacker" and len(self.turns) <= self.head_start
+        self.to_move = "defender" if self.attacker_done else moved if unnoticed else other(moved)
         if self.to_move == "attacker" and not self.options():
             self.attacker_done = True
             self.to_move = "defender"

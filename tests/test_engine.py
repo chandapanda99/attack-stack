@@ -10,7 +10,7 @@ SSH = SCENARIOS["ssh-password-guessing"]
 
 def start(seed: int = 1) -> Run:
     """A run where the password takes two rounds to guess and the attacker has two spare addresses."""
-    run = Run(SSH, seed)
+    run = Run(SSH, seed, 0)
     run.world.attacker.addresses = ["192.0.2.10", "192.0.2.44", "192.0.2.91"]
     run.world.attacker.guesses_needed = 2
     return run
@@ -167,3 +167,21 @@ def test_every_run_ends_and_the_figures_add_up():
             still_open = {v["id"] for v in run.snapshot()["vulnerabilities"] if not v["fixed"]}
             assert not still_open & set(run.exploited)
     assert {"defender", "attacker", "partial"} <= outcomes
+
+
+def test_a_head_start_gives_the_attacker_extra_opening_moves_only():
+    run = Run(SSH, 1, 2)
+    run.world.attacker.guesses_needed = 3
+    play(run, "scan", "guess_password", "guess_password")
+    assert run.to_move == "defender"
+    play(run, "read_ssh_log")
+    assert run.to_move == "attacker"
+    play(run, "guess_password")
+    assert run.to_move == "defender"
+
+
+def test_the_head_start_comes_from_the_seed_and_changes_nothing_else():
+    runs = [Run(SSH, seed) for seed in range(300)]
+    assert {run.head_start for run in runs} == {0, 1, 2, 3, 4}
+    assert [run.head_start for run in runs] == [Run(SSH, seed).head_start for seed in range(300)]
+    assert all(run.world == Run(SSH, run.seed, 0).world for run in runs)

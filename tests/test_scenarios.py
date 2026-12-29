@@ -12,7 +12,7 @@ every_attack = pytest.mark.parametrize("scenario", SCENARIOS.values(), ids=SCENA
 
 def play(attack: str, *moves: str, **world) -> Run:
     """Play these moves in order, from a world with these facts. The attacker moves first."""
-    run = Run(SCENARIOS[attack], 1)
+    run = Run(SCENARIOS[attack], 1, 0)
     for name, value in ({"addresses": list(ATTACKER_ADDRESSES)} | world).items():
         assert hasattr(run.world, name)
         setattr(run.world, name, value)
@@ -146,3 +146,43 @@ def test_a_fast_program_encrypts_everything_at_once(fast, encrypted):
     run = play("ransomware", *before, fast_tool=fast)
     assert run.world.encrypted == encrypted
     assert run.outcome is None, "the backups can still bring the files back"
+
+
+@every_attack
+def test_the_attack_is_never_over_before_the_defender_can_move(scenario):
+    assert 0 <= scenario.fair_head_start < len(scenario.head_starts)
+    for seed in range(300):
+        run = Run(scenario, seed)
+        while run.to_move == "attacker":
+            run.play(choose(run))
+        assert run.outcome is None and len(run.turns) <= run.head_start + 1
+
+
+QUICKEST = {
+    "ssh-password-guessing": ("steal_in_session", "become_root", "look_for_sudo", "log_in", "guess_password", "scan"),
+    "sql-injection": ("dump_records", "list_tables", "probe_search"),
+    "web-shell": ("steal_records", "read_config", "start_shell", "upload_shell", "find_form"),
+    "ransomware": ("encrypt_files", "delete_backups", "bring_tool", "look_around", "sign_in"),
+}
+
+
+@every_attack
+def test_a_person_defending_always_gets_two_moves(scenario):
+    fewest = 99
+    for seed in range(60):
+        run = Run(scenario, seed, scenario.fair_head_start)
+        while run.outcome is None:
+            wanted = QUICKEST[scenario.id] if run.to_move == "attacker" else ()
+            possible = {m.id for m in run.options()}
+            idle = next(m.id for m in scenario.moves if m.side == "defender" and m.decoy)
+            run.play(Decision(next((m for m in wanted if m in possible), idle), "", ""))
+        assert run.outcome == "attacker"
+        fewest = min(fewest, len(run.history("defender")))
+    assert fewest >= 2
+
+
+def test_a_direct_attacker_cannot_finish_sql_injection_before_the_defender_moves():
+    run = Run(SCENARIOS["sql-injection"], 1, len(SCENARIOS["sql-injection"].head_starts) - 1)
+    for move in ("probe_search", "list_tables", "dump_records"):
+        run.play(Decision(move, "", ""))
+    assert run.outcome is None and run.to_move == "defender"

@@ -2,6 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from attackstack.ai.players import Players
+from attackstack.engine.game import Run
+from attackstack.scenarios import SCENARIOS
 from attackstack.server.app import create_app
 
 KEY = "sk-not-a-real-key"
@@ -123,3 +125,37 @@ def test_manual_play_and_hints(client):
 def test_playing_needs_a_side(client):
     reply = client.post("/api/runs", json={"scenario": "ransomware", "mode": "manual"})
     assert (reply.status_code, reply.json()["detail"]) == (422, "Choose a side to play.")
+
+
+def seed_with_head_start(scenario: str, length: int) -> int:
+    return next(seed for seed in range(1000) if Run(SCENARIOS[scenario], seed).head_start == length)
+
+
+def test_a_defender_is_not_told_about_the_head_start(client):
+    replies = []
+    for length in (0, 3):
+        run, _ = start(client, seed=seed_with_head_start("ransomware", length))
+        replies.append(client.post(f"{run}/turn").json())
+    for step in replies:
+        assert step["turn"] == {"number": 1, "side": "attacker", "clock": step["state"]["clock"], "hidden": True}
+        assert step["state"]["to_move"] == "defender"
+        assert step["state"]["clock"] < 60
+    assert replies[0]["state"].keys() == replies[1]["state"].keys()
+    # The defender's own turn is number 2, and its explanation is about that turn.
+    step = client.post(f"{run}/turn", json={"move": replies[1]["state"]["choices"][0]["id"]}).json()
+    assert step["turn"]["number"] == 2
+    assert client.post(f"{run}/turns/2/explanation").status_code == 200
+    assert client.post(f"{run}/turns/1/explanation").status_code == 409
+    assert client.post(f"{run}/turns/3/explanation").status_code == 404
+    while step["results"] is None:
+        choices = step["state"].get("choices")
+        step = client.post(f"{run}/turn", json={"move": choices[0]["id"]} if choices else {}).json()
+    assert [t["side"] for t in step["turns"][:4]] == ["attacker"] * 3 + ["defender"]
+    assert [t["number"] for t in step["turns"]] == list(range(1, len(step["turns"]) + 1))
+
+
+def test_a_person_defending_gets_a_fair_head_start(client):
+    seed = seed_with_head_start("sql-injection", 2)
+    run, _ = start(client, scenario="sql-injection", seed=seed, show_opponent=True)
+    sides = [client.post(f"{run}/turn").json()["state"]["to_move"] for _ in range(2)]
+    assert sides == ["attacker", "defender"]

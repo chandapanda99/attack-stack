@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from urllib.parse import urlparse
 
@@ -27,6 +28,10 @@ class AIUnavailable(Exception):
     """The AI gave no usable answer. The message is written for the user."""
 
 
+class AIRefused(AIUnavailable):
+    """A safety check at the service blocked the request."""
+
+
 class InvalidAnswer(ValueError):
     """Raised by a check to make the AI try again, with the reason."""
 
@@ -39,10 +44,12 @@ def build_model(connection: Connection, key: str | None) -> Model:
 
             return OpenAIResponsesModel(connection.model, provider=OpenAIProvider(api_key=key))
         case "azure":
-            from pydantic_ai.models.openai import OpenAIChatModel
+            from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
             from pydantic_ai.providers.azure import AzureProvider
 
             provider = AzureProvider(azure_endpoint=azure_address(connection), api_version=connection.api_version, api_key=key)
+            if uses_azure_responses(connection):
+                return OpenAIResponsesModel(connection.model, provider=provider)
             return OpenAIChatModel(connection.model, provider=provider)
         case "claude":
             from pydantic_ai.models.anthropic import AnthropicModel
@@ -71,6 +78,14 @@ def azure_address(connection: Connection) -> str:
     return f"{address}/openai/v1/"
 
 
+def uses_azure_responses(connection: Connection) -> bool:
+    """Azure's current API has the Responses API. Newer models only combine reasoning with a fixed answer format there.
+
+    Dated API versions and other addresses keep the older chat API, as they may not have it.
+    """
+    return not connection.api_version and azure_address(connection).endswith("/openai/v1/")
+
+
 def ollama_address(connection: Connection) -> str:
     address = (connection.address or "").rstrip("/")
     return address if urlparse(address).path.strip("/") else f"{address}/v1"
@@ -79,6 +94,14 @@ def ollama_address(connection: Connection) -> str:
 def model_settings(connection: Connection) -> ModelSettings:
     effort = connection.reasoning_effort
     limit = HIGH_EFFORT_ANSWER_LIMIT if effort in HIGH_EFFORT else ANSWER_LIMIT
+    if connection.kind == "azure" and uses_azure_responses(connection):
+        from pydantic_ai.models.openai import OpenAIResponsesModelSettings
+
+        # This API keeps every reply for 30 days unless told not to. The app never looks them up again.
+        settings = OpenAIResponsesModelSettings(max_tokens=limit, openai_store=False)
+        if effort is not None:
+            settings["openai_reasoning_effort"] = effort
+        return settings
     if effort is None:
         return ModelSettings(max_tokens=limit)
     if connection.kind in ("azure", "ollama", "compatible"):
@@ -102,6 +125,8 @@ class AIClient:
         self._make_model = make_model
         # Models that only manage the fixed format when it is described in the prompt.
         self._needs_prompted_format: set[tuple[str, str | None, str]] = set()
+        # Models known to manage the fixed format. If one rejects a request, the format is not the reason.
+        self._manages_format: set[tuple[str, str | None, str]] = set()
 
     async def ask[T: BaseModel](
         self,
@@ -120,15 +145,20 @@ class AIClient:
             model = self._make_model(connection, key)
             if identity not in self._needs_prompted_format:
                 try:
-                    return await self._run(connection, model, instructions, prompt, answer, check)
+                    reply = await self._run(connection, model, instructions, prompt, answer, check)
+                    self._manages_format.add(identity)
+                    return reply
                 except _FORMAT_PROBLEMS as problem:
-                    if isinstance(problem, _NOT_FORMAT_PROBLEMS):
+                    if isinstance(problem, _NOT_FORMAT_PROBLEMS) or refused(problem):
+                        raise
+                    if identity in self._manages_format and isinstance(problem, errors.ModelRequestRejectedError):
                         raise
             reply = await self._run(connection, model, instructions, prompt, answer, check, prompted=True)
             self._needs_prompted_format.add(identity)
             return reply
         except Exception as problem:
-            raise AIUnavailable(describe(problem, connection)) from problem
+            failure = AIRefused if refused(problem) else AIUnavailable
+            raise failure(describe(problem, connection)) from problem
 
     async def _run[T: BaseModel](
         self,
@@ -171,12 +201,35 @@ _NOT_FORMAT_PROBLEMS = (
 )
 
 
+def error_code(body: object) -> str | None:
+    """The short code a service gives for an error. Its full message is left out, as it could repeat what was sent."""
+    if isinstance(body, dict):
+        inner = body.get("error")
+        code = (inner if isinstance(inner, dict) else body).get("code")
+        if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z_]{2,39}", code):
+            return code
+    return None
+
+
+# The codes that OpenAI and Azure give when a safety check blocks a request.
+SAFETY_CODES = {"content_filter", "cyber_policy"}
+
+
+def refused(problem: Exception) -> bool:
+    """A safety check blocked this request. Do not send it again: repeated blocks can limit the account."""
+    if isinstance(problem, errors.ContentFilterError):
+        return True
+    return isinstance(problem, errors.ModelHTTPError) and error_code(problem.body) in SAFETY_CODES
+
+
 def describe(problem: Exception, connection: Connection) -> str:
     """Say what went wrong and what to do about it."""
     name = connection.name
     match problem:
         case errors.ContentFilterError():
             return f"{name} declined to answer."
+        case _ if refused(problem):
+            return f"A safety check at {name} blocked this request ({error_code(problem.body)})."
         case errors.ModelAuthenticationError():
             return f"{name} did not accept the key. Check the key in AI settings."
         case errors.ModelNotFoundError():
@@ -194,6 +247,7 @@ def describe(problem: Exception, connection: Connection) -> str:
         case errors.UnexpectedModelBehavior():
             return f"{name} did not answer in the format the app needs. Try a more capable model."
         case errors.ModelHTTPError(status_code=status):
-            return f"{name} rejected the request (error {status})."
+            code = error_code(problem.body)
+            return f"{name} rejected the request (error {status}{f', {code}' if code else ''})."
         case _:
             return f"{name} could not be used ({type(problem).__name__})."

@@ -917,6 +917,8 @@ SCENARIO = Scenario(
     asset="Customer records",
     defender_prompt=ADMIN,
     cleanup_turns=8,
+    head_starts=(4.5, 3, 2.5),
+    fair_head_start=1,
     stages=(
         Stage("probe", "Test"),
         Stage("inject", "Inject"),

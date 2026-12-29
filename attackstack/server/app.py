@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections import OrderedDict
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, Literal, Self
 from uuid import uuid4
@@ -96,6 +97,18 @@ class LiveRun:
     def users_turn(self) -> bool:
         return self.run.outcome is None and self.run.to_move == self.side
 
+    @property
+    def unseen(self) -> int:
+        """How many extra opening moves to keep from a user who defends. They see the opening as one move."""
+        if not self.hides_opponent or self.side != "defender" or self.run.outcome is not None:
+            return 0
+        opening = sum(1 for _ in takewhile(lambda t: t.side == "attacker", self.run.turns))
+        return max(0, opening - 1)
+
+    def shown_clock(self, clock: int) -> int:
+        """The time since the first move the user knows of. The real clock would give the head start away."""
+        return clock - (self.run.turns[self.unseen - 1].clock if self.unseen else 0)
+
     def hides(self, turn: Turn) -> bool:
         """The other side's moves stay secret until the run is over."""
         return self.hides_opponent and self.run.outcome is None and turn.side != self.side
@@ -132,6 +145,7 @@ class LiveRun:
             return state
         if self.hides_opponent:
             del state["attacker_done"]
+            state["clock"] = self.shown_clock(run.world.clock)
             if side == "defender":
                 known = run.scenario.evidence(run.world)
                 order = [s.id for s in run.scenario.stages]
@@ -166,14 +180,13 @@ class LiveRun:
 
 
 def turn_dict(turn: Turn, live: LiveRun) -> dict[str, Any]:
+    seen = {"number": turn.number - live.unseen, "side": turn.side, "clock": live.shown_clock(turn.clock)}
     if live.hides(turn):
-        return {"number": turn.number, "side": turn.side, "clock": turn.clock, "hidden": True}
+        return seen | {"hidden": True}
     run = live.run
     stage = next((s.name for s in run.scenario.stages if s.id == turn.move.stage), None)
     return {
-        "number": turn.number,
-        "side": turn.side,
-        "clock": turn.clock,
+        **seen,
         "move": turn.move.id,
         "title": turn.move.title,
         "stage": stage,
@@ -273,7 +286,10 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
             raise HTTPException(404, "That attack does not exist.")
         seed = random.randrange(1_000_000) if body.seed is None else body.seed
         run_id = uuid4().hex
-        live = LiveRun(Run(scenario, seed), body.mode, body.side, body.show_opponent)
+        run = Run(scenario, seed)
+        if body.side == "defender" and run.head_start > scenario.fair_head_start:
+            run = Run(scenario, seed, scenario.fair_head_start)
+        live = LiveRun(run, body.mode, body.side, body.show_opponent)
         live.prepare()
         runs[run_id] = live
         while len(runs) > RUNS_KEPT:
@@ -297,6 +313,9 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
                 raise HTTPException(409, "Wait for the other side to move.")
             else:
                 turn = run.play(await players.choose(run))
+                while live.hides(turn) and run.outcome is None and run.to_move == turn.side:
+                    # Play the whole opening at once, so that waiting for it does not tell the user its length.
+                    turn = run.play(await players.choose(run))
             await asyncio.to_thread(live.prepare)
             reply = {"turn": turn_dict(turn, live), "reply": None, "state": live.state(), "results": live.results()}
             if live.side and run.outcome:
@@ -316,8 +335,9 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
     @api.post("/runs/{run_id}/turns/{number}/explanation")
     async def explain(run_id: str, number: int, level: Level = "learning") -> ExplanationReply:
         live = find_run(run_id)
-        if not 1 <= number <= len(live.run.turns):
+        if not 1 <= number <= len(live.run.turns) - live.unseen:
             raise HTTPException(404, "That turn has not happened.")
+        number += live.unseen
         if live.hides(live.run.turns[number - 1]):
             raise HTTPException(409, "You will see this move when the run ends.")
         known = live.explanations.get((number, level))

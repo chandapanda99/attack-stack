@@ -34,10 +34,16 @@ export async function playTurn(run, move) {
   const { turn, reply, state, results, turns } = await api("POST", `/runs/${run.id}/turn`, move);
   if (turn) run.turns.push(turn);
   // The other side's moves are revealed when the run ends.
-  if (turns) run.turns = turns;
+  let shift = 0;
+  if (turns) {
+    // A defender sees the attacker's opening as one move until now, so later turns can get new numbers.
+    shift = turns.length - run.turns.length;
+    if (shift) run.explanations.clear();
+    run.turns = turns;
+  }
   run.state = state;
   run.results = results;
-  return { turn, reply };
+  return { turn, reply, shift };
 }
 
 export const getHint = (run) => api("POST", `/runs/${run.id}/hint`);

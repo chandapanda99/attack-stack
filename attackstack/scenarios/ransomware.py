@@ -30,7 +30,9 @@ ENCRYPT = Technique("T1486", "Data Encrypted for Impact", "Impact")
 
 @dataclass
 class OfficeWorld(NetWorld):
-    # The file server. `encrypted` counts halves of the shared files.
+    harm_shows = True
+
+    # The file server
     second_factor: bool = False
     locked: bool = False
     isolated: bool = False
@@ -40,8 +42,10 @@ class OfficeWorld(NetWorld):
     backups_protected: bool = False
     backups_exist: bool = True
     separate_copy: bool = False
-    encrypted: int = 0
-    # A fast program gets through every file before anyone can step in.
+    # The share of the shared files that no longer open, and whether the program is working through them right now.
+    encrypted: float = 0.0
+    encrypting: bool = False
+    # A fast program needs two thirds of the time.
     fast_tool: bool = False
     session: str | None = None
     key_planted: bool = False
@@ -66,11 +70,19 @@ class OfficeWorld(NetWorld):
 
     @property
     def asset_lost(self) -> bool:
-        return self.encrypted == 2 and not self.usable_backup
+        return self.encrypted >= 1 and not self.usable_backup
 
     @property
     def damage_left(self) -> bool:
         return self.encrypted > 0
+
+    @property
+    def part_lost(self) -> float:
+        return self.encrypted
+
+    @property
+    def harm_under_way(self) -> str:
+        return "Being encrypted" if self.encrypting else ""
 
     def reachable(self, address: str) -> bool:
         return not self.isolated and super().reachable(address)
@@ -91,6 +103,31 @@ def attacker_has_way_in(w: OfficeWorld) -> bool:
 
 
 # Attacker
+
+
+def _no_answer(w: OfficeWorld) -> bool:
+    return not w.reachable(w.address)
+
+
+def _no_session(w: OfficeWorld) -> bool:
+    return w.session is None
+
+
+def _closed(text: str) -> Result:
+    """What a command shows when the defender has closed the session it ran in."""
+    return Result(False, [Command(text, f"Connection to {TARGET} closed.", INSIDE)], "The attacker's session was closed.")
+
+
+def _start_encrypting(w: OfficeWorld) -> None:
+    # People notice at once when their documents stop opening.
+    w.encrypting = True
+    w.seen.add("encrypt")
+
+
+def _part_encrypted(w: OfficeWorld, share: float) -> tuple[str, str]:
+    w.encrypted = min(0.99, w.encrypted + share * (1 - w.encrypted))
+    summary = f"The program had encrypted {w.encrypted:.0%} of the shared files when it was stopped."
+    return f"locker: {w.encrypted:.0%} of 18204 files", summary
 
 
 def _blocked(w: OfficeWorld, command: str) -> Result | None:
@@ -128,6 +165,8 @@ def _use_key(w: OfficeWorld, rng: random.Random) -> Result:
 
 def _look(w: OfficeWorld, rng: random.Random) -> Result:
     text = "find /srv/shares -maxdepth 1 -writable"
+    if _no_session(w):
+        return _closed(text)
     w.shares_found = True
     if not w.shares_open:
         w.shares_refused = True
@@ -137,14 +176,18 @@ def _look(w: OfficeWorld, rng: random.Random) -> Result:
 
 
 def _add_key(w: OfficeWorld, rng: random.Random) -> Result:
+    text = f'echo "{FAKE_KEY}" >> ~/.ssh/authorized_keys'
+    if _no_session(w):
+        return _closed(text)
     w.key_planted = w.has_key = True
     w.key_refused = False
-    text = f'echo "{FAKE_KEY}" >> ~/.ssh/authorized_keys'
     return Result(True, [Command(text, "", INSIDE)], "The attacker's own key is now listed for this account.")
 
 
 def _bring_tool(w: OfficeWorld, rng: random.Random) -> Result:
     text = "curl -s -o /tmp/locker http://192.0.2.10/locker && /tmp/locker --version"
+    if _no_session(w):
+        return _closed(text)
     if not w.programs_anywhere:
         w.programs_refused = True
         out = "bash: /tmp/locker: Permission denied"
@@ -155,6 +198,8 @@ def _bring_tool(w: OfficeWorld, rng: random.Random) -> Result:
 
 def _delete_backups(w: OfficeWorld, rng: random.Random) -> Result:
     text = "rm -r /srv/backups/nightly"
+    if _no_session(w):
+        return _closed(text)
     if w.backups_protected:
         w.backups_refused = True
         out = "rm: cannot remove '/srv/backups/nightly': Operation not permitted"
@@ -166,6 +211,9 @@ def _delete_backups(w: OfficeWorld, rng: random.Random) -> Result:
 
 def _encrypt(w: OfficeWorld, rng: random.Random) -> Result:
     text = "/tmp/locker --path /srv/shares"
+    w.encrypting = False
+    if _no_session(w):
+        return _closed(text)
     if not w.tool_present:
         w.tool_ready = False
         return Result(False, [Command(text, "bash: /tmp/locker: No such file or directory", INSIDE)], "The ransomware has been removed.")
@@ -176,12 +224,9 @@ def _encrypt(w: OfficeWorld, rng: random.Random) -> Result:
     if not w.shares_open:
         w.shares_refused = True
         out = "locker: 0 files changed, 18204 permission denied"
-        return Result(False, [Command(text, out, INSIDE)], f"{USER} may no longer change the shared folders, so nothing was encrypted.")
-    w.encrypted = 2 if w.fast_tool else w.encrypted + 1
-    # People notice at once when their documents stop opening.
-    w.seen.add("encrypt")
-    if w.encrypted == 1:
-        return Result(True, [Command(text, "locker: 9102 of 18204 files", INSIDE)], "Half of the shared files can no longer be opened.")
+        why = f"{USER} may no longer change the shared folders, so the program cannot encrypt them."
+        return Result(False, [Command(text, out, INSIDE)], why)
+    w.encrypted = 1.0
     summary = "Every shared file is encrypted."
     summary += " A backup could still bring them back." if w.usable_backup else " No backup is left to bring them back."
     return Result(True, [Command(text, "locker: 18204 of 18204 files", INSIDE)], summary)
@@ -202,12 +247,13 @@ ATTACKER_MOVES = (
         typed=(f"ssh {USER}@{TARGET}", f"ssh -l {USER} {TARGET}"),
         side="attacker",
         title="Log in with the stolen password",
-        seconds=6,
+        seconds=30,
         stage="login",
         technique=VALID_ACCOUNT,
         vulnerabilities=("no_second_factor",),
         available=lambda w: w.can_connect() and not _inside(w) and not w.password_refused,
         run=_sign_in,
+        stops=lambda w: _no_answer(w) or not _password_works(w),
         weight=lambda w: 9,
         why=f"I bought {USER}'s password. If nothing else is asked, I am in.",
         next_step="See which files I can change.",
@@ -226,10 +272,11 @@ ATTACKER_MOVES = (
         typed=(f"ssh -i {USER}@{TARGET}",),
         side="attacker",
         title="Return with the spare key",
-        seconds=6,
+        seconds=30,
         technique=SSH_KEYS,
         available=lambda w: w.can_connect() and not _inside(w) and w.has_key and not w.key_refused,
         run=_use_key,
+        stops=lambda w: _no_answer(w) or not _key_works(w),
         weight=lambda w: 8,
         why="They closed my session, but my own key may still be listed.",
         next_step="Carry on before they find the key.",
@@ -245,12 +292,13 @@ ATTACKER_MOVES = (
         typed=("find */srv/shares*", "ls */srv/shares*"),
         side="attacker",
         title="Find files to encrypt",
-        seconds=5,
+        seconds=60,
         stage="look",
         technique=DISCOVERY,
         vulnerabilities=("open_shares",),
         available=lambda w: _inside(w) and not w.shares_found,
         run=_look,
+        stops=lambda w: _no_session(w) or not w.shares_open,
         weight=lambda w: 9,
         why="I want to know how much damage this one account can do.",
         next_step="Make sure I can come back, then bring in my program.",
@@ -266,17 +314,18 @@ ATTACKER_MOVES = (
         typed=("echo|printf|cat|tee *.ssh/authorized_keys",),
         side="attacker",
         title="Leave a spare key",
-        seconds=5,
+        seconds=45,
         stage="stay",
         technique=SSH_KEYS,
         vulnerabilities=("own_keys",),
         available=lambda w: _inside(w) and (not w.has_key or w.key_refused),
         run=_add_key,
+        stops=_no_session,
         weight=lambda w: 5,
         why="If they change the password, my own key will still open the account.",
         next_step="Bring in the ransomware.",
         guide=(
-            "Adds a key that opens this account even if the password stops working. It costs a turn and is not needed "
+            "Adds a key that opens this account even if the password stops working. It takes time and is not needed "
             "to encrypt files."
         ),
         lesson="Each user can list keys that open their account. An attacker who is logged in can quietly add one.",
@@ -288,12 +337,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The server's monitor flagged a new program in the temporary folder.",
         title="Bring in the ransomware",
-        seconds=8,
+        seconds=300,
         stage="tool",
         technique=TOOL,
         vulnerabilities=("programs_anywhere",),
         available=lambda w: _inside(w) and w.shares_found and not (w.tool_ready or w.programs_refused or w.shares_refused),
         run=_bring_tool,
+        stops=lambda w: _no_session(w) or not w.programs_anywhere,
         weight=lambda w: 7,
         why="I have access to the files. Now I need the program that locks them.",
         next_step="Delete the backups first, so nobody can undo it.",
@@ -310,12 +360,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The backup monitor flagged a change to the nightly backups.",
         title="Delete the backups",
-        seconds=6,
+        seconds=480,
         stage="backups",
         technique=NO_RECOVERY,
         vulnerabilities=("reachable_backups",),
         available=lambda w: _inside(w) and w.shares_found and not (w.backups_deleted or w.backups_refused),
         run=_delete_backups,
+        stops=lambda w: _no_session(w) or w.backups_protected,
         weight=lambda w: 7 if w.tool_ready else 5,
         why="With a backup they could simply restore the files. I have to remove it first.",
         next_step="Encrypt the shared files.",
@@ -331,21 +382,25 @@ ATTACKER_MOVES = (
         typed=("locker",),
         side="attacker",
         title="Encrypt the shared files",
-        seconds=20,
+        seconds=300,
         stage="encrypt",
         technique=ENCRYPT,
         vulnerabilities=("no_separate_copy",),
         available=lambda w: (
-            _inside(w) and w.shares_found and w.tool_ready and w.encrypted < 2 and not (w.shares_refused or w.programs_refused)
+            _inside(w) and w.shares_found and w.tool_ready and w.encrypted < 1 and not (w.shares_refused or w.programs_refused)
         ),
         run=_encrypt,
+        begins=_start_encrypting,
+        stops=lambda w: _no_session(w) or not (w.tool_present and w.programs_anywhere and w.shares_open),
+        part=_part_encrypted,
+        size=lambda w: (0.7 if w.fast_tool else 1) * (1 - w.encrypted),
         weight=lambda w: 9 if w.backups_deleted or w.backups_refused or w.encrypted else 1,
         why="Everything is ready. Each minute I wait is a minute for them to notice me.",
         next_step="Finish before anyone pulls the plug.",
         guide=(
-            "Encrypts the shared files, in one turn or two depending on speed. Staff notice at once. If a backup still "
-            "exists, the damage can be undone. It fails if the program was removed or blocked, or the account can no "
-            "longer change the folders."
+            "Encrypts the shared files one after another, which takes a while. Staff notice at once. It is cut off if the "
+            "session is closed, the program is removed or blocked, or the account can no longer change the folders. What "
+            "was encrypted by then stays encrypted. If a backup still exists, the damage can be undone."
         ),
         lesson="The program scrambles each file with a key that only the attacker has, then demands money for it.",
         prevention="Keep a separate copy somewhere this server cannot reach, and practice restoring it.",
@@ -388,10 +443,12 @@ def _check_changes(w: OfficeWorld, rng: random.Random) -> Result:
         rows.append("/tmp/locker")
         w.seen.add("tool")
         w.found.add("tool")
-    if w.encrypted:
+    if w.encrypted or w.encrypting:
         rows += ["/srv/shares/accounts/2026-budget.xlsx.locked", "/srv/shares/contracts/lease.pdf.locked"]
-        rows.append(f"... and {9102 * w.encrypted - 2} more")
-    if w.encrypted:
+        rows.append("... and thousands more")
+    if w.encrypting:
+        summary = "Files are being renamed to .locked at this moment, one after another. This is ransomware."
+    elif w.encrypted:
         summary = "Thousands of files were renamed to .locked within minutes. This is ransomware."
     elif rows:
         summary = "An unknown program was just placed in the temporary folder."
@@ -545,7 +602,7 @@ DEFENDER_MOVES = (
         typed=("journalctl -u ssh|sshd|ssh.service", "journalctl -ussh|-usshd", "cat|less|more|tail|head|grep *auth.log", "last"),
         side="defender",
         title="Read the login log",
-        seconds=10,
+        seconds=120,
         available=lambda w: True,
         run=_read_login_log,
         weight=lambda w: 9 if not w.hostile else 1.5,
@@ -563,7 +620,7 @@ DEFENDER_MOVES = (
         typed=("who", "w", "loginctl list-sessions", "loginctl"),
         side="defender",
         title="See who is logged in",
-        seconds=5,
+        seconds=60,
         available=lambda w: True,
         run=_list_sessions,
         weight=lambda w: 2 if w.hostile else 4,
@@ -581,7 +638,7 @@ DEFENDER_MOVES = (
         typed=("find */srv/shares*|/tmp*", "ls */tmp*", "ls */srv/shares*"),
         side="defender",
         title="Look for unusual file changes",
-        seconds=8,
+        seconds=60,
         available=lambda w: True,
         run=_check_changes,
         weight=lambda w: 1 if w.hostile else 4,
@@ -596,7 +653,7 @@ DEFENDER_MOVES = (
         typed=("ls */srv/backups*", "find|du|stat */srv/backups*"),
         side="defender",
         title="Check the backups",
-        seconds=5,
+        seconds=45,
         available=lambda w: True,
         run=_check_backups,
         weight=lambda w: 2 if w.attack_seen else 1,
@@ -611,7 +668,7 @@ DEFENDER_MOVES = (
         typed=(f"cat|less|more|tail|head|grep|ls *{USER}/.ssh*",),
         side="defender",
         title="Look for added keys",
-        seconds=5,
+        seconds=45,
         available=lambda w: "login" in w.seen,
         run=_check_keys,
         weight=lambda w: 0.5 if "key" in w.found else 2 if w.hostile else 4,
@@ -627,7 +684,7 @@ DEFENDER_MOVES = (
         typed=(f"passwd -l|--lock {USER}", f"usermod -L|--lock {USER}", f"loginctl terminate-user {USER}", f"pkill|killall -u {USER}"),
         side="defender",
         title="Lock the account and close its sessions",
-        seconds=8,
+        seconds=120,
         available=lambda w: "login" in w.seen and not w.locked,
         run=_lock_account,
         weight=lambda w: 9,
@@ -642,7 +699,7 @@ DEFENDER_MOVES = (
         typed=("nmcli networking off", "ip link down", "ifconfig down", "ufw default deny"),
         side="defender",
         title="Cut the server off from the network",
-        seconds=3,
+        seconds=120,
         available=lambda w: w.attack_seen and not w.isolated,
         run=_isolate,
         weight=lambda w: 2 if "encrypt" in w.seen or "tool" in w.seen else 0.6,
@@ -663,7 +720,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee|sed ~*authenticationmethods* *ssh*",),
         side="defender",
         title="Ask for a second factor",
-        seconds=15,
+        seconds=240,
         vulnerabilities=("no_second_factor",),
         available=lambda w: "login" in w.seen and not w.second_factor,
         run=_second_factor,
@@ -679,7 +736,7 @@ DEFENDER_MOVES = (
         typed=("chmod *w* */srv/shares*", "setfacl */srv/shares*", "chown|chgrp */srv/shares*"),
         side="defender",
         title="Limit who can change shared files",
-        seconds=10,
+        seconds=240,
         vulnerabilities=("open_shares",),
         available=lambda w: w.attack_seen and w.shares_open,
         run=_restrict_shares,
@@ -698,7 +755,7 @@ DEFENDER_MOVES = (
         typed=("rm|mv|shred|unlink */tmp/locker*", "pkill|killall *locker*"),
         side="defender",
         title="Delete the attacker's program",
-        seconds=4,
+        seconds=30,
         available=lambda w: "tool" in w.found,
         run=_remove_tool,
         weight=lambda w: 5,
@@ -713,7 +770,7 @@ DEFENDER_MOVES = (
         typed=("mount *noexec* /tmp",),
         side="defender",
         title="Block programs in the temporary folder",
-        seconds=6,
+        seconds=120,
         vulnerabilities=("programs_anywhere",),
         available=lambda w: bool(w.seen & {"tool", "encrypt"}) and w.programs_anywhere,
         run=_block_programs,
@@ -732,7 +789,7 @@ DEFENDER_MOVES = (
         typed=("chattr *+i* */srv/backups*",),
         side="defender",
         title="Protect the backups",
-        seconds=5,
+        seconds=120,
         vulnerabilities=("reachable_backups",),
         available=lambda w: w.attack_seen and not w.backups_protected,
         run=_protect_backups,
@@ -748,7 +805,7 @@ DEFENDER_MOVES = (
         typed=("rsync|scp */srv/backups* *@*:*", "rsync|scp */srv/shares* *@*:*"),
         side="defender",
         title="Copy the backups to another machine",
-        seconds=30,
+        seconds=900,
         vulnerabilities=("no_separate_copy",),
         available=lambda w: (
             w.attack_seen and not w.separate_copy and not ("backups" in w.seen and w.encrypted > 0)
@@ -769,7 +826,7 @@ DEFENDER_MOVES = (
         typed=(f"sed|rm *{USER}/.ssh/authorized_keys",),
         side="defender",
         title="Delete the added key",
-        seconds=5,
+        seconds=60,
         available=lambda w: "key" in w.found,
         run=_remove_key,
         weight=lambda w: 8,
@@ -784,7 +841,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee|sed ~*authorizedkeysfile* *ssh*",),
         side="defender",
         title="Allow only approved keys",
-        seconds=10,
+        seconds=180,
         vulnerabilities=("own_keys",),
         available=lambda w: "stay" in w.seen and w.own_keys_allowed,
         run=_manage_keys,
@@ -804,9 +861,10 @@ DEFENDER_MOVES = (
         typed=("rsync|cp|tar */srv/shares*", "rsync|scp /srv/shares* *@*:*nightly* *@*:*"),
         side="defender",
         title="Restore the files from the backup",
-        seconds=60,
+        seconds=900,
         available=lambda w: w.encrypted > 0 and not ("backups" in w.seen and not w.separate_copy),
         run=_restore,
+        stops=lambda w: not w.usable_backup,
         weight=lambda w: 6 if w.locked or w.isolated else 1.5,
         why="The backup has everything as it was last night.",
         next_step="Make sure this cannot happen again.",
@@ -829,7 +887,7 @@ DECOYS = (
         summary="The office laughed it off, because every file still opens.",
         lesson="A threat without damage gets no money, and it warns the defender that someone is there.",
         typed=("mail|sendmail *",),
-        seconds=10,
+        seconds=60,
     ),
     decoy(
         id="scan_ports",
@@ -840,7 +898,7 @@ DECOYS = (
         summary="Only SSH answers.",
         lesson="The attacker already has a working login, so looking for other ways in only costs time.",
         typed=("nmap *",),
-        seconds=20,
+        seconds=300,
     ),
     decoy(
         id="guess_root",
@@ -851,7 +909,7 @@ DECOYS = (
         summary="The server does not let root in with a password.",
         lesson="An ordinary account is enough here, because it can already change every shared file.",
         typed=("hydra|medusa|ncrack *",),
-        seconds=45,
+        seconds=600,
     ),
     decoy(
         id="restart_server",
@@ -891,10 +949,11 @@ DECOYS = (
 
 def situation(w: OfficeWorld, side: Side) -> list[str]:
     if side == "defender":
-        halves = {1: "Half of the shared files do", 2: "None of the shared files"}
         found = [
             ("login" in w.seen, f"Someone outside the office has used {USER}'s account."),
-            (w.encrypted > 0, f"Staff report a problem: {halves.get(w.encrypted, '')} {'not ' if w.encrypted == 1 else ''}open any more."),
+            (w.encrypting, "Staff report that shared files stop opening, one after another."),
+            (0 < w.encrypted < 1 and not w.encrypting, "Staff report that some of the shared files do not open any more."),
+            (w.encrypted >= 1, "Staff report that none of the shared files open any more."),
             ("tool" in w.found, "The attacker's program is at /tmp/locker."),
             ("key" in w.found, f"An unknown key opens {USER}'s account."),
             ("backups" in w.seen, "The nightly backups were deleted."),
@@ -921,8 +980,8 @@ def situation(w: OfficeWorld, side: Side) -> list[str]:
         (w.programs_refused, "The server refuses to run your program."),
         (w.backups_deleted, "The nightly backups are deleted."),
         (w.backups_refused, "The backups cannot be deleted."),
-        (_inside(w) and w.encrypted == 1, "Half of the shared files are encrypted."),
-        (_inside(w) and w.encrypted == 2, "All of the shared files are encrypted."),
+        (0 < w.encrypted < 1, f"{w.encrypted:.0%} of the shared files are encrypted."),
+        (w.encrypted >= 1, "All of the shared files are encrypted."),
     ]
     return w.attacker_address_facts() + [text for yes, text in found if yes]
 
@@ -955,7 +1014,7 @@ SCENARIO = Scenario(
     asset="Shared files",
     asset_lost_word="Encrypted",
     defender_prompt=ADMIN,
-    cleanup_turns=12,
+    cleanup_turns=20,
     stages=(
         Stage("login", "Log in"),
         Stage("look", "Find files"),
@@ -1003,7 +1062,6 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

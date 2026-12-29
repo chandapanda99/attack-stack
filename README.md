@@ -1,6 +1,6 @@
 # Attack Stack
 
-Attack Stack lets you watch a cyberattack unfold, or play one side of it. An attacker and a defender take turns on two simulated machines. You see every
+Attack Stack lets you watch a cyberattack unfold, or play one side of it. An attacker and a defender work against each other on two simulated machines. You see every
 command they run, the weakness behind each attack, how the defender responds and how it ends.
 
 It suits anyone who wants to understand attacks, from students preparing for a security exam to people who work in security.
@@ -45,12 +45,13 @@ You do not need an account, a key or any settings. Built-in rules play both side
 2. Under **Scenario**, choose **Standard**.
 3. Leave **How to play** on **Automatic**, so that you watch both sides.
 4. Select **Start the attack**.
-5. Select **Next turn** to play one move at a time.
+5. Select **Next result** to go to the next thing that happens.
 
 Each move appears in the attacker's or the defender's terminal. Below the terminals you can read what happened, why it matters and how to prevent it.
 Select any earlier move to read about it again. The row of stages at the top shows how far the attacker has got.
 
 The attacker moves first and works alone until one of its moves sets off an alert. Only then does the defender start.
+From then on, [both sides work at the same time](#when-both-sides-work-at-once).
 
 To go faster:
 
@@ -61,17 +62,29 @@ When the run is over, select **See the results**. A run is not saved, so reloadi
 
 ## The attacks
 
-| Attack                    | What the attacker tries to do |
-|---------------------------|-------------------------------|
-| SSH password guessing     | Guess a weak password, become administrator and copy a customer file |
-| SQL injection             | Use a careless search box to reach the database and copy customer records |
-| Web shell                 | Upload a program where a CV should go, control the web server and copy applicants' records |
-| Ransomware                | Log in with a stolen password, delete the backups and encrypt the shared files |
-| Phishing and stolen sign-in | Send staff to a fake login page, get past the second factor and copy customer mail |
-| Leaked cloud key          | Find a key in public code, make a hidden account and copy customer files |
-| Denial of service         | Flood an online shop from thousands of hijacked devices to keep it closed |
+|                      Attack | What the attacker tries to do                                                              |
+|----------------------------:|--------------------------------------------------------------------------------------------|
+|       SSH password guessing | Guess a weak password, become administrator and copy a customer file                       |
+|               SQL injection | Use a careless search box to reach the database and copy customer records                  |
+|                   Web shell | Upload a program where a CV should go, control the web server and copy applicants' records |
+|                  Ransomware | Log in with a stolen password, delete the backups and encrypt the shared files             |
+| Phishing and stolen sign-in | Send staff to a fake login page, get past the second factor and copy customer mail         |
+|            Leaked cloud key | Find a key in public code, make a hidden account and copy customer files                   |
+|           Denial of service | Flood an online shop from thousands of hijacked devices to keep it closed                  |
 
 No two runs go quite alike, even in the same scenario. A password may be harder to crack, for example, or the attacker may have fewer addresses to attack from.
+
+### When both sides work at once
+
+Every attack is a race, as a real incident would be. Each move takes time on a simulated clock: copying a mailbox takes about 7 minutes, for example, and
+resetting a stolen account about 2. Whoever finishes first can cut the other off, so an attacker may get away with only part of what they came for.
+
+- Nobody has to be looking when the alert goes off. The bar **Alert not seen yet** shows how long it takes, which is 6 minutes at most.
+- The two rows of bars above the terminals show who is doing what, and when. A dashed bar is still running, and an amber edge marks a move that was cut off.
+  Select a finished bar to read about that move.
+- **Next result** moves the clock to the next thing that finishes.
+- If you play a side, the clock stands still while you think. Each move shows about how long it takes, and the other side keeps working while you do it.
+- The speed of an AI service never decides who wins. Only the simulated clock does.
 
 ## Play a side
 
@@ -86,25 +99,26 @@ For Multiple choice and Manual, also choose **Your side**: attacker or defender.
 **The other side's moves** are secret until the run ends, as they would be in real life. Choose **Shown** if you would rather see them as they happen.
 
 If you defend, you start when the first alert goes off. You are told what the alert was, but not how long the attacker has been at work.
-You always get at least two moves.
+You always have time to look around and act before the attacker can finish.
 
 ### Typing commands
 
 - Type in your side's terminal and press Enter. The up arrow brings back earlier commands.
 - There is often more than one right command. The app looks at what a command would do, so `passwd -l deploy` and `usermod -L deploy` both lock the account.
-- A command that does nothing here does not use up your turn.
+- A command that does nothing here takes no time.
 - **Give me a hint** suggests what to do next. Select **Show me the command** if you want the exact command too.
 
 ## Read the results
 
-A run ends in one of four ways:
+A run ends in one of these ways:
 
-| Result | What it means |
-|--------|---------------|
-| The defender stopped the attack | The attacker is out, and every weakness they used is fixed |
-| The attacker is out, but a weakness remains | Another attacker could start the same way |
-| The attacker got what they came for | The defender did not close the path in time |
-| The attacker can still get in | The run reached its last turn before either side won |
+|                                           Result | What it means                                                   |
+|-------------------------------------------------:|-----------------------------------------------------------------|
+|                  The defender stopped the attack | The attacker is out, and every weakness they used is fixed      |
+|      The attacker is out, but a weakness remains | Another attacker could start the same way                       |
+|              The attacker got what they came for | The defender did not close the path in time                     |
+| The attacker was cut off, but some files got out | The copy was stopped halfway. Ransomware can leave files locked |
+|                    The attacker can still get in | The run ended before either side won                            |
 
 The results page also shows how long the attack went unnoticed, which weaknesses were used and fixed, and every move. Each attack links to its entry in
 MITRE ATT&CK, a public catalog of attack techniques.
@@ -122,8 +136,8 @@ From here you can:
 
 A scenario is the place where an attack happens: the organization, its story, and the names of its servers, accounts and files. Choose one under **Scenario**:
 
-- **New each time:** another organization in every run, with two extra obstacles in the attacker's way and sometimes an extra protection.
-  An obstacle might be an upload scanner or a limit on requests. Each has a weakness that the attacker can use and the defender can fix.
+- **New each time:** another organization in every run, with two extra obstacles in the attacker's way and sometimes an extra protection. An obstacle might be an upload
+  scanner or a limit on requests. Each has a weakness that the attacker can use and the defender can fix.
 - **Standard:** always the original scenario. It is the simplest, so start here.
 - **My own:** a scenario that you built or were given.
 
@@ -141,8 +155,8 @@ A new scenario usually takes a few seconds, because the app first plays it hundr
 
 You choose from what the app can simulate for that attack, so you cannot add new weaknesses or commands.
 
-**To share a scenario**, select **Download** beside it and send the file. **To use one that somebody sent you**, select **Open a scenario file**.
-The app checks the file first, and a scenario file cannot contain commands.
+**To share a scenario**, select **Download** beside it and send the file. **To use one that somebody sent you**, select **Open a scenario file**. The app checks the file
+first, and a scenario file cannot contain commands.
 
 Your scenarios are saved on your computer. On Windows they are in `%LOCALAPPDATA%\AttackStack\scenarios`.
 
@@ -155,11 +169,11 @@ that are possible, so it cannot invent a command or a result.
 
 1. Open **AI settings** and select **Add an AI service**.
 2. Choose the service, then fill in the model and, if it asks for them, the address and key:
-   - OpenAI
-   - Azure OpenAI
-   - Claude
-   - Ollama, on this computer or your network
-   - Another service that is compatible with the OpenAI API, such as LM Studio or vLLM
+    - OpenAI
+    - Azure OpenAI
+    - Claude
+    - Ollama, on this computer or your network
+    - Another service that is compatible with the OpenAI API, such as LM Studio or vLLM
 3. Select **Test** to check that it works. This makes one real move and one real explanation.
 4. Under **Who plays each part**, choose a service or the built-in rules for each of these: **Attacker**, **Defender**, **Explanations** and **New scenarios**.
 

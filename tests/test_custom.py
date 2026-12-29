@@ -83,7 +83,10 @@ def test_a_pair_that_leaves_no_attack_is_refused(client):
     assert client.post("/api/builder/odds", json={"attack": "sql-injection", "guardrails": pair}).status_code == 422
 
 
-def test_an_unfair_mix_is_allowed_and_says_who_it_favors(client):
+def test_an_unfair_mix_is_allowed_and_says_who_it_favors(client, monkeypatch):
+    # Every mix there is can be made fair, so this keeps the attacker from working faster.
+    monkeypatch.setattr("attackstack.engine.variation.FASTEST", 0.98)
+    monkeypatch.setattr("attackstack.variations._odds", {})
     mix = {"obstacles": ["copying_off"], "guardrails": ["no_root_logins"]}
     shown = client.post("/api/builder/odds", json={"attack": "ssh-password-guessing"} | mix).json()
     assert shown["favors"] == "defender" and shown["attacker"] < 0.3

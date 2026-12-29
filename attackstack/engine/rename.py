@@ -75,7 +75,7 @@ def rename(scenario: Scenario, names: Mapping[str, str]) -> Scenario:
         return Result(r.worked, commands, say(r.summary), say(r.alert))
 
     def move(m: Move) -> Move:
-        check = m.check_typed
+        check, part = m.check_typed, m.part
         return replace(
             m,
             title=say(m.title),
@@ -87,6 +87,7 @@ def rename(scenario: Scenario, names: Mapping[str, str]) -> Scenario:
             guide=say(m.guide),
             alert=say(m.alert),
             typed=tuple(say(t) for t in m.typed),
+            part=part and (lambda w, share: tuple(say(text) for text in part(w, share))),
             check_typed=check and (lambda w, line: (problem := check(w, back(line))) and say(problem)),
         )
 

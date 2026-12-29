@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import random
 from collections import OrderedDict
-from itertools import takewhile
 from pathlib import Path
 from typing import Any, Literal, Self
 from uuid import uuid4
@@ -106,28 +105,33 @@ class LiveRun:
         self.choices: list[str] = []
         self.hints_given = 0
         self.judged: list[coach.Judged] = []
+        # The ratings from when the user began their move, and the command they typed for it.
+        self.begun: tuple[dict[str, float], str | None] = ({}, None)
         self.lock = asyncio.Lock()
         self.explanations: dict[tuple[int, Level], ExplanationReply] = {}
 
     @property
     def users_turn(self) -> bool:
-        return self.run.outcome is None and self.run.to_move == self.side
-
-    @property
-    def unseen(self) -> int:
-        """How many extra opening moves to keep from a user who defends. They see the opening as one move."""
-        if not self.hides_opponent or self.side != "defender" or self.run.outcome is not None:
-            return 0
-        opening = sum(1 for _ in takewhile(lambda t: t.side == "attacker", self.run.turns))
-        return max(0, opening - 1)
+        return self.side is not None and self.run.outcome is None and self.run.to_move == self.side
 
     def shown_clock(self, clock: int) -> int:
-        """The time since the first move the user knows of. The real clock would give the head start away."""
-        return clock - (self.run.turns[self.unseen - 1].clock if self.unseen else 0)
+        """The time that the user knows. A defender knows when the alert went off, and not how long the attack took before it."""
+        return clock - (self.run.alert_at if self.defends_blind else 0)
 
     def hides(self, turn: Turn) -> bool:
         """The other side's moves stay secret until the run is over."""
         return self.hides_opponent and self.run.outcome is None and turn.side != self.side
+
+    @property
+    def defends_blind(self) -> bool:
+        return self.hides_opponent and self.side == "defender" and self.run.outcome is None
+
+    def page_turns(self) -> list[Turn]:
+        """The turns the page knows of. It is not even told that the other side finished something."""
+        return [t for t in self.run.turns if not self.hides(t)]
+
+    def number(self, turn: Turn) -> int:
+        return 1 + [t.number for t in self.page_turns()].index(turn.number)
 
     def prepare(self) -> None:
         """Rate the moves the user has now. Takes up to a second, so run it in a thread."""
@@ -137,31 +141,70 @@ class LiveRun:
             if self.mode == "choice":
                 self.choices = [m.id for m in coach.pick_choices(self.run, self.ratings)]
 
-    def play_for_user(self, body: Play) -> Turn | coach.Reply:
-        ratings = self.ratings
+    def begin_for_user(self, body: Play) -> coach.Reply | None:
+        """Start the user's move. `land` gives its result later."""
         if self.mode == "choice":
             if body.move not in self.choices:
                 raise HTTPException(409, "Pick one of the moves on the screen.")
-            turn = self.run.play(Decision(body.move, "", "", chosen_by=coach.YOU))
+            chosen, typed = body.move, None
         else:
             if body.command is None:
                 raise HTTPException(409, "Type a command first.")
             move = coach.interpret(self.run, body.command)
             if isinstance(move, coach.Reply):
                 return move
-            turn = coach.play_typed(self.run, move, body.command)
-        self.judged.append(coach.judge(turn, ratings, self.run))
-        return turn
+            chosen, typed = move.id, " ".join(body.command.split())
+        self.run.begin(Decision(chosen, "", "", chosen_by=coach.YOU))
+        self.begun = self.ratings, typed
+        return None
+
+    def land(self) -> Turn | None:
+        """Run the clock to the next result. Returns it if the user may see it."""
+        turn = self.run.land()
+        if turn is None:
+            return None
+        if turn.side == self.side:
+            ratings, typed = self.begun
+            if typed:
+                coach.show_typed(turn, typed)
+            self.judged.append(coach.judge(turn, ratings, self.run))
+        return None if self.hides(turn) else turn
+
+    def working(self) -> dict[Side, dict[str, Any]]:
+        """What each side is busy with, as far as the user may know."""
+        shown = {}
+        for side, action in self.run.working.items():
+            if self.hides_opponent and side != self.side:
+                continue
+            command = action.move.first_command(self.run.world)
+            typed = self.begun[1] if side == self.side else None
+            shown[side] = {
+                "title": action.move.title,
+                "prompt": command.prompt,
+                "command": typed or command.text,
+                "start": self.shown_clock(action.start),
+                "usual": action.usual,
+            }
+        return shown
 
     def state(self) -> dict[str, Any]:
         """What the page may show now. It never includes what the user has yet to find out."""
         run, side = self.run, self.side
         state = run.snapshot()
+        state["working"] = self.working()
+        # Only an attacker can know that they have nothing left to try.
+        state["attacker_out"] = run.attacker_done and side == "attacker"
+        # An attacker cannot see the alerts of the machine they attack, or when somebody looks at them.
+        if run.alert and (side != "attacker" or not self.hides_opponent or run.outcome):
+            state["alert_at"] = self.shown_clock(run.alert_at)
+            state["looked_at"] = None if run.looked_at is None else self.shown_clock(run.looked_at)
         if side is None or run.outcome is not None:
             return state
         if self.hides_opponent:
             del state["attacker_done"]
             state["clock"] = self.shown_clock(run.world.clock)
+            if self.defends_blind and not run.world.harm_shows:
+                state |= {"asset_safe": True, "asset_status": "No known loss"}
             if side == "defender":
                 known = run.scenario.evidence(run.world)
                 order = [s.id for s in run.scenario.stages]
@@ -175,6 +218,8 @@ class LiveRun:
         if self.users_turn:
             state["situation"] = run.situation(side)
             state["choices"] = [{"id": id_, "title": run.scenario.move(id_).title} for id_ in self.choices]
+            for shown in state["choices"]:
+                shown["usual"] = run.scenario.move(shown["id"]).usual_seconds(run.world)
         return state
 
     def results(self) -> dict[str, Any] | None:
@@ -196,13 +241,14 @@ class LiveRun:
 
 
 def turn_dict(turn: Turn, live: LiveRun) -> dict[str, Any]:
-    seen = {"number": turn.number - live.unseen, "side": turn.side, "clock": live.shown_clock(turn.clock)}
-    if live.hides(turn):
-        return seen | {"hidden": True}
     run = live.run
     stage = next((s.name for s in run.scenario.stages if s.id == turn.move.stage), None)
     return {
-        **seen,
+        "number": live.number(turn),
+        "side": turn.side,
+        "clock": live.shown_clock(turn.clock),
+        "start": live.shown_clock(turn.start),
+        "cut": turn.cut,
         "move": turn.move.id,
         "title": turn.move.title,
         "stage": stage,
@@ -480,30 +526,45 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
 
     @api.post("/runs/{run_id}/turn")
     async def next_turn(run_id: str, body: Play | None = None) -> dict[str, Any]:
-        """Play one turn: the user's own move when it is their turn, otherwise an agent's."""
+        """Start the user's own move when they are free, and run the clock to the next result."""
         live = find_run(run_id)
         async with live.lock:
             run = live.run
             if run.outcome is not None:
                 raise HTTPException(409, "This run has already finished.")
-            typed = body and (body.move is not None or body.command is not None)
             if live.users_turn:
-                turn = live.play_for_user(body or Play())
-                if isinstance(turn, coach.Reply):
-                    return {"turn": None, "reply": {"output": turn.output, "note": turn.note}, "state": live.state(), "results": None}
-            elif typed:
-                raise HTTPException(409, "Wait for the other side to move.")
-            else:
-                turn = run.play(await players.choose(run))
-                while live.hides(turn) and run.outcome is None and run.to_move == turn.side:
-                    # Play the whole opening at once, so that waiting for it does not tell the user its length.
-                    turn = run.play(await players.choose(run))
+                note = live.begin_for_user(body or Play())
+                if note:
+                    return {"turn": None, "reply": {"output": note.output, "note": note.note}, "state": live.state(), "results": None}
+            elif body and (body.move is not None or body.command is not None):
+                raise HTTPException(409, "You are still busy with your last move.")
+            turn = await next_result(live)
             await asyncio.to_thread(live.prepare)
-            reply = {"turn": turn_dict(turn, live), "reply": None, "state": live.state(), "results": live.results()}
+            reply = {"turn": turn and turn_dict(turn, live), "reply": None, "state": live.state(), "results": live.results()}
             if live.side and run.outcome:
                 # Now the other side's moves can be shown too.
                 reply["turns"] = [turn_dict(t, live) for t in run.turns]
             return reply
+
+    async def next_result(live: LiveRun) -> Turn | None:
+        """Run the clock until there is a result to show, and everybody who can has begun something new.
+
+        It stops earlier, without a result, when the user is free to choose. How long an AI thinks makes no difference to
+        the clock.
+        """
+        run, shown = live.run, None
+        while run.outcome is None and not live.users_turn:
+            if run.to_move:
+                run.begin(await players.choose(run))
+            elif shown and not live.defends_blind:
+                break
+            else:
+                # A defender must not notice that what they did just cut the attacker off, so that is settled first.
+                shown = live.land() or shown
+                if live.side == "attacker" and run.attacker_done:
+                    # The user has nothing left to try, so show how the clock runs while the defender cleans up.
+                    break
+        return shown
 
     @api.post("/runs/{run_id}/hint")
     async def hint(run_id: str) -> dict[str, Any]:
@@ -517,9 +578,10 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
     @api.post("/runs/{run_id}/turns/{number}/explanation")
     async def explain(run_id: str, number: int, level: Level = "learning") -> ExplanationReply:
         live = find_run(run_id)
-        if not 1 <= number <= len(live.run.turns) - live.unseen:
+        turns = live.page_turns()
+        if not 1 <= number <= len(turns):
             raise HTTPException(404, "That turn has not happened.")
-        number += live.unseen
+        number = turns[number - 1].number
         if live.hides(live.run.turns[number - 1]):
             raise HTTPException(409, "You will see this move when the run ends.")
         known = live.explanations.get((number, level))

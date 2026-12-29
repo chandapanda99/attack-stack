@@ -93,15 +93,15 @@ def test_multiple_choice_from_start_to_results(client, side):
             body, mine = {"move": state["choices"][0]["id"]}, mine + 1
         step = client.post(f"{run}/turn", json=body).json()
         state = step["state"]
-        if step["turn"]["side"] != side and state["outcome"] is None:
-            assert step["turn"] == {"number": step["turn"]["number"], "side": step["turn"]["side"], "clock": state["clock"], "hidden": True}
-            assert client.post(f"{run}/turns/{step['turn']['number']}/explanation").status_code == 409
-    assert len(step["results"]["review"]) == mine
+        if step["turn"] and state["outcome"] is None:
+            assert step["turn"]["side"] == side, "the other side's work is not shown"
+    # The run can end while the user is still busy with their last move.
+    assert mine - 1 <= len(step["results"]["review"]) <= mine
     assert all("title" in turn for turn in step["turns"]), "every move is shown once the run is over"
 
 
 def test_the_path_shows_the_defender_only_what_they_found(client):
-    run, _ = start(client)
+    run, _ = start(client, scenario="sql-injection")
     state = client.post(f"{run}/turn").json()["state"]
     assert state["stages_reached"] == [] and state["stage_index"] == -1
     assert "attacker_done" not in state
@@ -122,7 +122,7 @@ def test_manual_play_and_hints(client):
     assert client.post(f"{run}/hint").json()["command"] is None
     command = client.post(f"{run}/hint").json()["command"]
     step = client.post(f"{run}/turn", json={"command": command}).json()
-    assert step["turn"]["number"] == 2 and step["turn"]["chosen_by"] == "You"
+    assert step["turn"]["number"] == 1 and step["turn"]["chosen_by"] == "You"
 
 
 def test_playing_needs_a_side(client):
@@ -147,20 +147,18 @@ def test_a_defender_is_not_told_about_the_head_start(client):
         run, _ = start(client, seed=seed_with_opening("ransomware", length))
         replies.append(client.post(f"{run}/turn").json())
     for step in replies:
-        assert step["turn"] == {"number": 1, "side": "attacker", "clock": step["state"]["clock"], "hidden": True}
-        assert step["state"]["to_move"] == "defender"
-        assert step["state"]["clock"] < 60
+        assert step["turn"] is None and step["state"]["to_move"] == "defender"
+        assert step["state"]["clock"] <= 6 * 60, "the clock starts at the alert"
     assert replies[0]["state"].keys() == replies[1]["state"].keys()
-    # The defender's own turn is number 2, and its explanation is about that turn.
+    # The defender's own first move is number 1, however many moves the attacker made.
     step = client.post(f"{run}/turn", json={"move": replies[1]["state"]["choices"][0]["id"]}).json()
-    assert step["turn"]["number"] == 2
-    assert client.post(f"{run}/turns/2/explanation").status_code == 200
-    assert client.post(f"{run}/turns/1/explanation").status_code == 409
-    assert client.post(f"{run}/turns/3/explanation").status_code == 404
+    assert step["turn"]["number"] == 1
+    assert client.post(f"{run}/turns/1/explanation").status_code == 200
+    assert client.post(f"{run}/turns/2/explanation").status_code == 404
     while step["results"] is None:
         choices = step["state"].get("choices")
         step = client.post(f"{run}/turn", json={"move": choices[0]["id"]} if choices else {}).json()
-    assert [t["side"] for t in step["turns"][:5]] == ["attacker"] * 4 + ["defender"]
+    assert [t["side"] for t in step["turns"][:4]] == ["attacker"] * 4
     assert [t["number"] for t in step["turns"]] == list(range(1, len(step["turns"]) + 1))
 
 
@@ -182,7 +180,7 @@ def test_a_person_defending_waits_no_longer_than_is_fair(client, monkeypatch):
     late = replace(SCENARIOS["sql-injection"], delays=(0, 0, 0, 1), fair_delay=1)
     monkeypatch.setitem(SCENARIOS, late.id, late)
     run, _ = start(client, scenario=late.id, show_opponent=True)
-    sides = []
-    while "defender" not in sides:
-        sides.append(client.post(f"{run}/turn").json()["state"]["to_move"])
-    assert sides == ["attacker", "attacker", "defender"]
+    state = {"to_move": None}
+    while state["to_move"] != "defender":
+        state = client.post(f"{run}/turn").json()["state"]
+    assert state["looked_at"] == state["alert_at"] + late.look_after

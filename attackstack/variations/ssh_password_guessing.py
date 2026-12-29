@@ -9,6 +9,7 @@ from ..engine.scenario import Command, Result, Technique
 from ..engine.variation import Action, Guardrail, Obstacle
 from ..engine.world import SshWorld
 from ..scenarios.ssh_password_guessing import (
+    FILE_SIZE,
     GUESS,
     TARGET,
     USER,
@@ -16,7 +17,11 @@ from ..scenarios.ssh_password_guessing import (
     _backdoor_works,
     _blocked,
     _can_try_passwords,
+    _closed,
     _is_root,
+    _key_copy_ended,
+    _no_answer,
+    _no_session,
     _password_works,
     _port,
 )
@@ -28,13 +33,20 @@ SWITCH_OFF = Technique("T1562.001", "Disable or Modify Tools", "Defense Evasion"
 
 
 def _online(w: SshWorld) -> bool:
-    return w.defender.reachable(w.attacker.address)
+    return not _no_answer(w)
 
 
 def _from_outside(tool: str):
     def send(w: SshWorld, text: str) -> tuple[str, Result | None]:
         error = _blocked(w, tool)
         return text, error and Result(False, [Command(text, error)], "The server no longer answers this address.")
+
+    return send
+
+
+def _in_session(prompt: str):
+    def send(w: SshWorld, text: str) -> tuple[str, Result | None]:
+        return text, _closed(text, prompt) if _no_session(w) else None
 
     return send
 
@@ -81,7 +93,7 @@ OBSTACLES = (
             output="[DATA] 1 task, waiting 20 seconds between tries\n[STATUS] no connection was closed",
             summary="With a pause after each guess, the limit is never reached.",
             typed=(f"hydra {USER} -W *{TARGET}*", f"hydra {USER} -c *{TARGET}*"),
-            seconds=30,
+            seconds=240,
             why="The limit counts failures in one minute. I can stay just below it.",
             next_step="Go through the word list at this pace.",
             guide=(
@@ -98,6 +110,7 @@ OBSTACLES = (
             output="[sshd]\nfindtime = 1d\nbantime = 1d",
             summary="An address with a few wrong passwords is now refused for a whole day, however slowly it guesses.",
             typed=("echo|printf|sed|tee *findtime*", "echo|printf|sed|tee *bantime*"),
+            seconds=180,
             weight=2.5,
             why="Someone is guessing at a steady pace, just under our limit.",
             next_step="Check whether a guess already worked.",
@@ -136,7 +149,7 @@ OBSTACLES = (
             output="Lost your phone? Use an emergency code: ****** (simulated)",
             summary="A public help page for new staff lists emergency codes that still work.",
             typed=(f"curl|wget *{TARGET}/help*",),
-            seconds=9,
+            seconds=120,
             why="People lose their phones, so there must be another way in. Perhaps someone wrote it down.",
             next_step="Log in with the password and the code.",
             guide=(
@@ -153,6 +166,7 @@ OBSTACLES = (
             output="6 codes cancelled.",
             summary="Only a code from the right phone works now. Open sessions stay open.",
             typed=("emergency-codes *",),
+            seconds=120,
             weight=3,
             why="Our emergency codes are on a page that the whole world can read.",
             next_step="Close any session that does not belong.",
@@ -173,8 +187,9 @@ OBSTACLES = (
         before="admin",
         error="rbash: sudo: restricted",
         refusal="This account may run only a few commands.",
-        applies=lambda w, move: True,
+        applies=lambda w, move: not _no_session(w),
         ready=_in_user_session,
+        send=_in_session(f"{USER}@web01:~$"),
         technique=UNIX_SHELL,
         prompt=f"{USER}@web01:~$",
         weakness="Limited account can escape",
@@ -190,7 +205,7 @@ OBSTACLES = (
             output="(full command line opened from inside the viewer, simulated)",
             summary="The text viewer can start other programs, and that opened a full command line.",
             typed=("less|more|vi|vim|man *",),
-            seconds=7,
+            seconds=60,
             why="The viewer is allowed, and some viewers can start other programs.",
             next_step="See what this account may run as administrator.",
             guide=(
@@ -207,6 +222,7 @@ OBSTACLES = (
             output="LESSSECURE=1",
             summary="The viewer can no longer start other programs. This applies to open sessions too.",
             typed=("echo|printf|sed|tee ~*lesssecure*",),
+            seconds=120,
             weight=2,
             why="The limits on this account are worthless if a text viewer gets around them.",
             next_step="Lock the account and close its sessions.",
@@ -227,8 +243,9 @@ OBSTACLES = (
         error="subsystem request failed: file copying is switched off",
         refusal="The server does not allow files to be copied over SSH.",
         applies=lambda w, move: not w.defender.secret_encrypted
-        and (move == "steal_in_session" or (_online(w) and _backdoor_works(w))),
+        and (not _no_session(w) if move == "steal_in_session" else not _key_copy_ended(w)),
         ready=_is_root,
+        send=_in_session("#"),
         technique=SWITCH_OFF,
         prompt="#",
         weakness="Copying can be switched on again",
@@ -244,7 +261,7 @@ OBSTACLES = (
             output="File copying is on.",
             summary="As root, the attacker switched file copying on again, and no alarm went off.",
             typed=("copy-policy *allow*|*on*",),
-            seconds=5,
+            seconds=45,
             why="I am root, so I can change the rule that is stopping me.",
             next_step="Copy the customer file.",
             guide="Uses root's rights to switch file copying on. It needs a root session, and it fails if the setting is locked.",
@@ -258,6 +275,7 @@ OBSTACLES = (
             output="File copying is off. Changes need approval from another machine.",
             summary="No file can be copied off over SSH, and root on this server cannot change that.",
             typed=("copy-policy *deny*|*off*|*lock*",),
+            seconds=120,
             weight=2.5,
             why="Nobody needs to copy files off this server, least of all an intruder.",
             next_step="Get the attacker out.",
@@ -303,7 +321,7 @@ def names(words: Mapping[str, str], rng: random.Random) -> dict[str, str]:
         "customers": words["people"],
         "customer": words["person"],
         "deploy123": f"{user}123",
-        "48MB": f"{rng.randrange(12, 90)}MB",
+        FILE_SIZE: f"{rng.randrange(21, 98) / 10}GB",
     }
 
 

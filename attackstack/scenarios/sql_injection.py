@@ -53,7 +53,6 @@ class ShopWorld(NetWorld):
     signed_in: bool = False
     admin_refused: bool = False
     records_unreadable: bool = False
-    dump_started: bool = False
 
 
 def attacker_has_way_in(w: ShopWorld) -> bool:
@@ -64,6 +63,44 @@ def attacker_has_way_in(w: ShopWorld) -> bool:
 
 
 # Attacker
+
+
+def _no_answer(w: ShopWorld) -> bool:
+    return not w.reachable(w.address)
+
+
+def _injection_stopped(w: ShopWorld) -> bool:
+    return _no_answer(w) or not w.query_unsafe or (w.filter_on and not w.disguised)
+
+
+def _export_stopped(w: ShopWorld) -> bool:
+    # A download that is already running outlasts a new firewall rule.
+    return (_no_answer(w) and not w.connected) or not w.admin_session or not w.admin_open or w.records_encrypted
+
+
+def _start_export(w: ShopWorld) -> None:
+    w.connected = True
+
+
+def _start_dump(w: ShopWorld) -> None:
+    """The first of many requests, so the logs show it long before it is done."""
+    request = "lamp'+UNION+SELECT+name,card+FROM+customers--"
+    w.write_log("web", "inject", f'"GET /search?q={request} HTTP/1.1" 200')
+    w.write_log("db", "staff", f"shopweb Query SELECT id, name, price FROM products WHERE name LIKE '%{request}", address=False)
+
+
+def _part_exported(w: ShopWorld, share: float) -> tuple[str, str]:
+    w.keep_part(share)
+    return "curl: (18) transfer closed with outstanding read data remaining", _what_got_out(w)
+
+
+def _part_dumped(w: ShopWorld, share: float) -> tuple[str, str]:
+    w.keep_part(share)
+    return f"[INFO] fetching entries of table 'customers'\n[INFO] retrieved {w.copied:.0%} of the entries", _what_got_out(w)
+
+
+def _what_got_out(w: ShopWorld) -> str:
+    return f"The attacker had {w.copied:.0%} of the customer records when the copy was cut off."
 
 
 def _blocked(w: ShopWorld, command: str) -> Result | None:
@@ -195,7 +232,7 @@ def _unreadable(w: ShopWorld, text: str) -> Result:
 
 def _export(w: ShopWorld, rng: random.Random) -> Result:
     text = f'curl -s -b jar "{SITE}/admin/export?table=customers" -o customers.csv && head -2 customers.csv'
-    if failed := _blocked(w, text):
+    if not w.connected and (failed := _blocked(w, text)):
         return failed
     if not w.admin_open:
         w.admin_refused, w.signed_in = True, False
@@ -218,12 +255,8 @@ def _dump(w: ShopWorld, rng: random.Random) -> Result:
         return _denied(w, text, "customers")
     if w.records_encrypted:
         return _unreadable(w, text)
-    if not w.dump_started:
-        w.dump_started = True
-        out = "[INFO] fetching entries of table 'customers'\n[INFO] retrieved: 1,900 of 4,812"
-        return Result(True, [Command(text, out)], "The records are coming out through the search box, a few at a time.")
     w.lost = True
-    out = "[INFO] resuming from session file\n[INFO] table 'shop.customers' dumped to customers.csv (4,812 entries)"
+    out = "[INFO] table 'shop.customers' dumped to customers.csv (4,812 entries)"
     return Result(True, [Command(text, out)], "Every customer record is now on the attacker's machine.")
 
 
@@ -246,12 +279,13 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget {SITE}/search[?]q=*'*",),
         side="attacker",
         title="Test the search box",
-        seconds=6,
+        seconds=60,
         stage="probe",
         technique=EXPLOIT,
         vulnerabilities=("shown_errors",),
         available=lambda w: w.can_connect() and not (w.form_found or w.errors_hidden or w.query_fixed),
         run=_probe,
+        stops=lambda w: _no_answer(w) or not w.query_unsafe or not w.errors_shown,
         weight=lambda w: 10,
         why="A search box usually asks a database. One stray quote mark will show whether it is safe.",
         next_step="If the page breaks, use the search box to query the database.",
@@ -271,10 +305,11 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The website's monitor flagged a search that took far too long.",
         title="Test the search box without errors",
-        seconds=20,
+        seconds=120,
         technique=EXPLOIT,
         available=lambda w: w.can_connect() and w.errors_hidden and not (w.form_found or w.query_fixed or w.filtered),
         run=_blind_test,
+        stops=_injection_stopped,
         weight=lambda w: 9,
         why="The errors are hidden, but I can ask the database to pause and time the answer.",
         next_step="If it pauses, list the tables.",
@@ -291,12 +326,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The website's monitor flagged a search that contains database commands.",
         title="List the database tables",
-        seconds=25,
+        seconds=240,
         stage="inject",
         technique=EXPLOIT,
         vulnerabilities=("unsafe_query",),
         available=lambda w: _can_inject(w) and not w.tables_known,
         run=_list_tables,
+        stops=_injection_stopped,
         weight=lambda w: 9,
         why="The search box runs what I type. First I need to know what the database holds.",
         next_step="Read the table with staff logins.",
@@ -315,10 +351,11 @@ ATTACKER_MOVES = (
         typed=(f"sqlmap {SITE}/search* --tamper*",),
         side="attacker",
         title="Disguise the attack",
-        seconds=30,
+        seconds=240,
         technique=EXPLOIT,
         available=lambda w: w.can_connect() and w.form_found and w.filtered and not w.disguised and not w.query_fixed,
         run=_disguise,
+        stops=lambda w: _no_answer(w) or not w.query_unsafe,
         weight=lambda w: 8,
         why="A filter is looking for familiar attack text. I can write the same thing differently.",
         next_step="Go on reading the database.",
@@ -334,12 +371,13 @@ ATTACKER_MOVES = (
         typed=(f"sqlmap {SITE}/search* staff --dump",),
         side="attacker",
         title="Read the staff table",
-        seconds=20,
+        seconds=180,
         stage="staff",
         technique=DATABASES,
         vulnerabilities=("wide_account",),
         available=lambda w: _can_inject(w) and w.tables_known and not (w.has_hash or w.access_denied),
         run=_read_staff,
+        stops=lambda w: _injection_stopped(w) or w.database_account_limited,
         weight=lambda w: 8,
         why="Staff logins open the admin page, which can do far more than the search box.",
         next_step="Crack the password offline.",
@@ -358,7 +396,7 @@ ATTACKER_MOVES = (
         typed=("hashcat *hash*", "john *hash*"),
         side="attacker",
         title="Crack the staff password",
-        seconds=60,
+        seconds=240,
         stage="crack",
         technique=CRACKING,
         vulnerabilities=("weak_hash",),
@@ -382,12 +420,13 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/admin*login*",),
         side="attacker",
         title="Sign in to the admin page",
-        seconds=6,
+        seconds=30,
         stage="admin",
         technique=VALID_ACCOUNT,
         vulnerabilities=("open_admin",),
         available=lambda w: w.can_connect() and _can_use_login(w) and not w.signed_in,
         run=_sign_in,
+        stops=lambda w: _no_answer(w) or not w.admin_open or w.password != w.staff_password,
         weight=lambda w: 9,
         why=f"I have {STAFF}'s password, and the admin page is open to the internet.",
         next_step="Export the customer records.",
@@ -403,18 +442,23 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/admin/export*",),
         side="attacker",
         title="Export the customer records",
-        seconds=8,
+        seconds=150,
         stage="steal",
         technique=DATABASES,
         vulnerabilities=("plain_records",),
         available=lambda w: w.can_connect() and w.signed_in and not w.records_unreadable,
         run=_export,
+        begins=_start_export,
+        stops=_export_stopped,
+        part=_part_exported,
+        size=lambda w: w.left_to_copy,
         weight=lambda w: 10,
         why="The admin page has an export button. It will hand me everything at once.",
         next_step="Leave with the records.",
         guide=(
-            "Downloads every customer record in one step while the admin session lasts. It fails if the session was "
-            "ended or the page was closed to outsiders, and gains nothing if the records are encrypted."
+            "Downloads every customer record while the admin session lasts. It is cut off if the session is ended or the "
+            "page is closed to outsiders, but what was downloaded by then is kept. It gains nothing if the records are "
+            "encrypted."
         ),
         lesson="The export is an ordinary feature. Signed in as staff, the attacker simply uses it.",
         prevention="Encrypt sensitive columns, and raise an alert when someone exports a whole table.",
@@ -424,18 +468,23 @@ ATTACKER_MOVES = (
         typed=(f"sqlmap {SITE}/search* customers --dump",),
         side="attacker",
         title="Pull the records through the search box",
-        seconds=45,
+        seconds=840,
         stage="steal",
         technique=DATABASES,
         vulnerabilities=("plain_records",),
         available=lambda w: _can_inject(w) and w.tables_known and not (w.access_denied or w.records_unreadable),
         run=_dump,
-        weight=lambda w: 20 if w.dump_started else 6 if w.admin_refused or w.password_refused else 1.5,
+        begins=_start_dump,
+        stops=lambda w: _injection_stopped(w) or w.database_account_limited or w.records_encrypted,
+        part=_part_dumped,
+        size=lambda w: w.left_to_copy,
+        weight=lambda w: 20 if w.copied else 6 if w.admin_refused or w.password_refused else 1.5,
         why="The search box can read the customer table too. It is slower, but it needs no login.",
         next_step="Keep going until I have every record.",
         guide=(
-            "Reads the customer table through the search box. It takes two turns and leaves many log lines, but needs "
-            "no staff login. It fails if the query is fixed or the website's database account has been limited."
+            "Reads the customer table through the search box. It is slow and leaves many log lines, but needs no staff "
+            "login. It is cut off if the query is fixed or the website's database account is limited, but what was read by "
+            "then is kept."
         ),
         lesson="The attacker reads the table through the search results, a piece at a time. It leaves many lines in the logs.",
         prevention="Fix the query, and limit what the website's database account can read.",
@@ -588,7 +637,7 @@ DEFENDER_MOVES = (
         typed=("cat|less|more|tail|head|grep *nginx/access.log",),
         side="defender",
         title="Read the website log",
-        seconds=10,
+        seconds=90,
         available=lambda w: True,
         run=_read_web_log,
         weight=lambda w: 7 if not w.attack_seen else 2,
@@ -606,7 +655,7 @@ DEFENDER_MOVES = (
         typed=("cat|less|more|tail|head|grep *mysql/query.log",),
         side="defender",
         title="Read the database log",
-        seconds=10,
+        seconds=90,
         available=lambda w: True,
         run=_read_db_log,
         weight=lambda w: 0.5 if not w.query_unsafe else 5,
@@ -624,7 +673,7 @@ DEFENDER_MOVES = (
         typed=("mysql|mariadb ~*select*admin_sessions*",),
         side="defender",
         title="See who is signed in as staff",
-        seconds=5,
+        seconds=45,
         available=lambda w: True,
         run=_list_admins,
         weight=lambda w: 5 if "staff" in w.seen and "admin" not in w.seen else 2,
@@ -640,7 +689,7 @@ DEFENDER_MOVES = (
         typed=("sed|echo|printf|tee ~*secruleengine*on*",),
         side="defender",
         title="Turn on the web filter",
-        seconds=10,
+        seconds=120,
         available=lambda w: "inject" in w.seen and not w.filter_on,
         run=_turn_on_filter,
         weight=lambda w: 2 if w.query_unsafe else 0.2,
@@ -658,7 +707,7 @@ DEFENDER_MOVES = (
         typed=("sed|echo|printf|tee ~*display_errors*off*",),
         side="defender",
         title="Hide database errors",
-        seconds=8,
+        seconds=90,
         vulnerabilities=("shown_errors",),
         available=lambda w: bool(w.seen) and w.errors_shown,
         run=_hide_errors,
@@ -677,7 +726,7 @@ DEFENDER_MOVES = (
         typed=("git merge|pull|cherry-pick|checkout *prepared-search*",),
         side="defender",
         title="Fix the search query",
-        seconds=40,
+        seconds=420,
         vulnerabilities=("unsafe_query",),
         available=lambda w: bool(w.seen & {"inject", "staff"}) and w.query_unsafe,
         run=_fix_query,
@@ -699,7 +748,7 @@ DEFENDER_MOVES = (
         typed=("mysql|mariadb ~*revoke*shopweb*",),
         side="defender",
         title="Limit the website's database account",
-        seconds=12,
+        seconds=120,
         vulnerabilities=("wide_account",),
         available=lambda w: bool(w.seen & {"inject", "staff"}) and not w.database_account_limited,
         run=_limit_account,
@@ -718,7 +767,7 @@ DEFENDER_MOVES = (
         typed=("mysql|mariadb ~*delete*admin_sessions*", "mysql|mariadb ~*truncate*admin_sessions*"),
         side="defender",
         title="Sign everyone out of the admin page",
-        seconds=4,
+        seconds=45,
         available=lambda w: "admin" in w.seen,
         run=_end_admin_sessions,
         weight=lambda w: 1,
@@ -736,7 +785,7 @@ DEFENDER_MOVES = (
         typed=("php *reset-staff-passwords*",),
         side="defender",
         title="Reset the staff passwords",
-        seconds=15,
+        seconds=180,
         vulnerabilities=("weak_hash",),
         available=lambda w: bool(w.seen & {"staff", "admin"}) and w.weak_hashes,
         run=_reset_passwords,
@@ -755,7 +804,7 @@ DEFENDER_MOVES = (
         typed=(f"echo|printf|tee *{OFFICE}* *nginx*",),
         side="defender",
         title="Open the admin page to the office only",
-        seconds=10,
+        seconds=120,
         vulnerabilities=("open_admin",),
         available=lambda w: bool(w.seen & {"staff", "admin"}) and w.admin_open,
         run=_restrict_admin,
@@ -774,7 +823,7 @@ DEFENDER_MOVES = (
         typed=("php *encrypt-customers*",),
         side="defender",
         title="Encrypt the customer records",
-        seconds=25,
+        seconds=600,
         vulnerabilities=("plain_records",),
         available=lambda w: bool(w.seen & {"staff", "admin"}) and not w.records_encrypted,
         run=_encrypt_records,
@@ -797,7 +846,7 @@ DECOYS = (
         summary="This server takes keys only, so there is no password to guess.",
         lesson="The way in is the website. SSH on this server is set up well, so guessing there wastes time.",
         typed=("hydra|medusa|ncrack *",),
-        seconds=30,
+        seconds=300,
     ),
     decoy(
         id="flood_site",
@@ -808,7 +857,7 @@ DECOYS = (
         summary="The site coped easily. The attacker learned nothing about the records.",
         lesson="Traffic can slow a site down, but it does not open the database. It also draws attention.",
         typed=("ab *",),
-        seconds=20,
+        seconds=120,
     ),
     decoy(
         id="read_robots",
@@ -819,7 +868,7 @@ DECOYS = (
         summary="It lists only the shopping cart.",
         lesson="This file sometimes gives away hidden pages. Here it holds nothing useful.",
         typed=("curl|wget */robots.txt",),
-        seconds=4,
+        seconds=30,
     ),
     decoy(
         id="restart_site",
@@ -841,7 +890,7 @@ DECOYS = (
         summary="The certificate is fine.",
         lesson="HTTPS protects data on its way to the site. It carries an injection just as safely as any other request.",
         typed=("certbot", "openssl x509|s_client"),
-        seconds=5,
+        seconds=30,
         prompt=ADMIN,
     ),
     decoy(
@@ -853,7 +902,7 @@ DECOYS = (
         summary="There is a fresh backup. The attacker can still read the original.",
         lesson="A backup helps when data is lost or changed. It does nothing against someone who copies it.",
         typed=("mysqldump|mariadb-dump *",),
-        seconds=20,
+        seconds=300,
         prompt=ADMIN,
     ),
 )
@@ -886,6 +935,7 @@ def situation(w: ShopWorld, side: Side) -> list[str]:
         (w.password_refused, "That password no longer works."),
         (w.signed_in, "You signed in to the admin page. Your cookie is in the file jar."),
         (w.admin_refused, "The admin page refuses addresses outside the office."),
+        (w.copied > 0, f"You have {w.copied:.0%} of the customer records."),
         (w.records_unreadable, "The customer records are encrypted."),
     ]
     return w.attacker_address_facts() + [text for yes, text in found if yes]
@@ -966,7 +1016,6 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

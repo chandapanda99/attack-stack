@@ -17,6 +17,8 @@ TRIALS = 40
 MARGIN = 0.15
 # How good each outcome is for the defender. The attacker's score is the rest.
 OUTCOME_SCORE = {"defender": 1.0, "partial": 0.75, "unresolved": 0.35, "attacker": 0.0}
+# How much of the score the defender loses when almost everything was taken before the attacker was cut off.
+PART_LOST = 0.35
 
 
 def possible(run: Run) -> list[Move]:
@@ -43,6 +45,8 @@ def _trial(run: Run, move: Move, seed: int, side: str) -> float:
     while twin.outcome is None:
         twin.play(rules.choose(twin))
     score = OUTCOME_SCORE[twin.outcome]
+    if twin.outcome != "attacker":
+        score = max(0.0, score - PART_LOST * twin.world.part_lost)
     return score if side == "defender" else 1 - score
 
 
@@ -150,12 +154,12 @@ def _own_command(move: Move, commands: list[Command], program: str | None = None
     return [*same, *defining, *commands][0]
 
 
-def play_typed(run: Run, move: Move, line: str) -> Turn:
-    """Make the move and show the person's own words in the terminal.
+def show_typed(turn: Turn, line: str) -> None:
+    """Put the person's own words in the terminal instead of the app's.
 
-    Some moves take two commands. The app runs the ones that the person did not type.
+    Some moves take two commands. The app shows the ones that the person did not type.
     """
-    turn = run.play(Decision(move.id, "", "", chosen_by=YOU))
+    move = turn.move
     programs = [part.program for part in shell.read(line) if shell.closeness(move.typed, part)]
     own = _own_command(move, turn.commands, programs[0] if programs else None)
     typed = " ".join(line.split())
@@ -167,7 +171,6 @@ def play_typed(run: Run, move: Move, line: str) -> Turn:
         for c in turn.commands
         if c is own or c.text.removeprefix("sudo ") not in typed
     ]
-    return turn
 
 
 def hint(run: Run, step: int) -> dict[str, str | None]:

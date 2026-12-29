@@ -32,6 +32,7 @@ TARGET = "198.51.100.20"
 OFFICE = "203.0.113.0/24"
 USER = "deploy"
 SECRET = "/srv/backups/customers.sql"
+FILE_SIZE = "6.4GB"
 KEY_LABEL = "attacker@kali"
 # Where the attacker's SSH client keeps its open connection, so that scp can share it.
 SOCKET = "~/.ssh/web01.sock"
@@ -67,6 +68,21 @@ def _backdoor_works(w: SshWorld) -> bool:
     return w.defender.root_key_logins and KEY_LABEL in w.defender.root_keys
 
 
+def _no_answer(w: SshWorld) -> bool:
+    return not w.defender.reachable(w.attacker.address)
+
+
+def _no_session(w: SshWorld) -> bool:
+    return w.attacker_session is None
+
+
+def _key_copy_ended(w: SshWorld) -> bool:
+    """A connection that is already open outlasts new firewall rules and settings, but not a ban or a deleted key."""
+    if w.connected:
+        return w.attacker.address in w.defender.banned or KEY_LABEL not in w.defender.root_keys
+    return _no_answer(w) or not _backdoor_works(w)
+
+
 def attacker_has_way_in(w: SshWorld) -> bool:
     if w.attacker_session:
         return True
@@ -79,6 +95,12 @@ def attacker_has_way_in(w: SshWorld) -> bool:
 # Attacker
 
 
+def _closed(text: str, prompt: str = "$") -> Result:
+    """What a command shows when the defender has closed the session it ran in."""
+    out = f"Connection to {TARGET} closed by remote host."
+    return Result(False, [Command(text, out, prompt)], "The attacker's session was closed.")
+
+
 def _port(rng: random.Random) -> int:
     return rng.randrange(40000, 60000)
 
@@ -86,7 +108,7 @@ def _port(rng: random.Random) -> int:
 def _blocked(w: SshWorld, tool: str) -> str | None:
     """The error an SSH-based tool prints when it cannot connect, or None."""
     address = w.attacker.address
-    if w.defender.reachable(address):
+    if not _no_answer(w):
         return None
     w.attacker_knows.unreachable.add(address)
     why = "Connection refused" if address in w.defender.banned else "Connection timed out"
@@ -112,6 +134,11 @@ def _scan(w: SshWorld, rng: random.Random) -> Result:
         w.attacker_knows.unreachable.add(w.attacker.address)
         summary = "The firewall hides port 22 from this address."
     return Result(found, [Command(f"nmap -sV -p 22,80 {TARGET}", "\n".join(lines))], summary)
+
+
+def _first_guesses(w: SshWorld) -> None:
+    for port in (50110, 50112):
+        w.log("ssh", f"Failed password for {USER} from {w.attacker.address} port {port} ssh2")
 
 
 def _guess(w: SshWorld, rng: random.Random) -> Result:
@@ -180,6 +207,8 @@ def _open_session(w: SshWorld, login: str) -> None:
 def _look_for_sudo(w: SshWorld, rng: random.Random) -> Result:
     programs = _account(w).sudo_without_password
     prompt = f"{USER}@web01:~$"
+    if _no_session(w):
+        return _closed("sudo -n -l", prompt)
     if not programs:
         out = "sudo: a password is required"
         return Result(
@@ -200,7 +229,9 @@ def _escalate(w: SshWorld, rng: random.Random) -> Result:
     text = r"sudo -n find . -exec /bin/sh \; -quit"
     prompt = f"{USER}@web01:~$"
     session = w.attacker_session
-    if session is None or not _account(w).sudo_without_password:
+    if session is None:
+        return _closed(text, prompt)
+    if not _account(w).sudo_without_password:
         w.attacker_knows.sudo_rule = False
         out = "sudo: a password is required"
         return Result(False, [Command(text, out, prompt)], "The unsafe rule has been removed.")
@@ -218,9 +249,11 @@ def _escalate(w: SshWorld, rng: random.Random) -> Result:
 
 
 def _plant_key(w: SshWorld, rng: random.Random) -> Result:
+    text = f'echo "{FAKE_KEY}" >> /root/.ssh/authorized_keys'
+    if _no_session(w):
+        return _closed(text, "#")
     w.defender.root_keys.append(KEY_LABEL)
     w.attacker_knows.backdoor_planted = True
-    text = f'echo "{FAKE_KEY}" >> /root/.ssh/authorized_keys'
     return Result(
         True,
         [Command(text, "", "#")],
@@ -246,26 +279,28 @@ def _use_backdoor(w: SshWorld, rng: random.Random) -> Result:
     return Result(True, [Command(text, out)], "The attacker is back in, this time as root.")
 
 
+def _open_key_copy(w: SshWorld) -> None:
+    w.connected = True
+    w.log("ssh", f"Accepted publickey for root from {w.attacker.address} port 51644 ssh2: ED25519 SHA256:SIMULATED")
+
+
 def _steal(w: SshWorld, rng: random.Random) -> Result:
     text = f"scp -i backdoor root@{TARGET}:{SECRET} ."
-    if error := _blocked(w, "ssh"):
-        return Result(False, [Command(text, error)], "The copy was blocked before it started.")
-    if not _backdoor_works(w):
+    if _key_copy_ended(w):
+        if error := _blocked(w, "ssh"):
+            return Result(False, [Command(text, error)], "The server no longer answers this address.")
         w.attacker_knows.backdoor_refused = True
         error = f"root@{TARGET}: Permission denied (publickey)."
         return Result(False, [Command(text, error)], "The planted key no longer works.")
-    w.log(
-        "ssh",
-        f"Accepted publickey for root from {w.attacker.address} port {_port(rng)} ssh2: "
-        "ED25519 SHA256:SIMULATED",
-    )
     return _copy_file(w, [], text)
 
 
 def _steal_in_session(w: SshWorld, rng: random.Random) -> Result:
     """Copy the file over the connection that is already open, so blocks on new ones do not matter."""
     session = w.attacker_session
-    if session is not None and session.login == "root":
+    if session is None:
+        return _closed(f"scp -o ControlPath={SOCKET} {USER}@{TARGET}:/tmp/c.sql .")
+    if session.login == "root":
         return _copy_file(w, [], f"scp -o ControlPath={SOCKET} root@{TARGET}:{SECRET} .")
     stage = f"install -m 644 {SECRET} /tmp/c.sql"
     if w.defender.secret_encrypted:
@@ -289,10 +324,22 @@ def _copy_file(w: SshWorld, before: list[Command], text: str) -> Result:
             "Only an encrypted copy of the customer file is left.",
         )
     w.attacker.stolen = True
-    out = "customers.sql                       100%   48MB  11.2MB/s   00:04"
+    out = f"customers.sql                       100%  {FILE_SIZE}"
     return Result(
         True, [*before, Command(text, out)], "The customer file is now on the attacker's machine."
     )
+
+
+def _copied_part(w: SshWorld, share: float) -> tuple[str, str]:
+    a = w.attacker
+    # Never all of it, because then the copy would have finished.
+    a.copied = min(0.99, a.copied + share * (1 - a.copied))
+    printed = f"customers.sql                       {a.copied:4.0%}  {FILE_SIZE}   stalled"
+    return printed, f"The attacker had {a.copied:.0%} of the customer file when the copy was cut off."
+
+
+def _left_to_copy(w: SshWorld) -> float:
+    return 1 - w.attacker.copied
 
 
 def _change_address(w: SshWorld, rng: random.Random) -> Result:
@@ -336,7 +383,7 @@ ATTACKER_MOVES = (
         typed=(f"nmap {TARGET}",),
         side="attacker",
         title="Scan for open services",
-        seconds=8,
+        seconds=60,
         stage="scan",
         technique=SCAN,
         vulnerabilities=("open_ssh",),
@@ -361,7 +408,7 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The login service counted an unusual number of failed logins.",
         title="Guess the password",
-        seconds=45,
+        seconds=420,
         stage="guess",
         technique=GUESS,
         vulnerabilities=("weak_password",),
@@ -371,6 +418,8 @@ ATTACKER_MOVES = (
             and w.attacker_session is None
         ),
         run=_guess,
+        begins=_first_guesses,
+        stops=lambda w: _no_answer(w) or not w.defender.password_logins,
         weight=lambda w: 9,
         why=f"SSH accepts passwords, and {USER} is a common account name.",
         next_step="Log in as soon as a password works.",
@@ -389,7 +438,7 @@ ATTACKER_MOVES = (
         typed=(f"ssh {USER}@{TARGET}", f"ssh -l {USER} {TARGET}"),
         side="attacker",
         title="Log in with the stolen password",
-        seconds=6,
+        seconds=30,
         stage="login",
         technique=VALID_ACCOUNT,
         vulnerabilities=("password_only",),
@@ -399,6 +448,7 @@ ATTACKER_MOVES = (
             and w.attacker_session is None
         ),
         run=_login,
+        stops=lambda w: _no_answer(w) or not _password_works(w),
         weight=lambda w: 9,
         why="I have a working password. I should use it before anyone changes it.",
         next_step="Look for a way to become administrator.",
@@ -417,7 +467,7 @@ ATTACKER_MOVES = (
         typed=("sudo -l|-nl|-ln|--list",),
         side="attacker",
         title="Look for administrator shortcuts",
-        seconds=5,
+        seconds=90,
         technique=SUDO,
         available=lambda w: (
             w.attacker_session is not None
@@ -426,6 +476,7 @@ ATTACKER_MOVES = (
             and not w.attacker_knows.sudo_rule
         ),
         run=_look_for_sudo,
+        stops=_no_session,
         weight=lambda w: 9,
         why=f"{USER} is an ordinary account. I need to see what it may run as root.",
         next_step="Use any unsafe rule to become root.",
@@ -444,7 +495,7 @@ ATTACKER_MOVES = (
         typed=("find -exec|-execdir *sh",),
         side="attacker",
         title="Become administrator",
-        seconds=7,
+        seconds=120,
         stage="admin",
         technique=SUDO,
         vulnerabilities=("sudo_rule",),
@@ -455,6 +506,7 @@ ATTACKER_MOVES = (
             and w.attacker_knows.sudo_rule
         ),
         run=_escalate,
+        stops=_no_session,
         weight=lambda w: 10,
         why="find can start other programs, so running it as root gives me a root shell.",
         next_step="Plant a key so I can come back even if the password changes.",
@@ -473,12 +525,13 @@ ATTACKER_MOVES = (
         typed=("echo|printf|cat|tee *root/.ssh/authorized_keys",),
         side="attacker",
         title="Plant a backdoor key",
-        seconds=6,
+        seconds=60,
         stage="backdoor",
         technique=SSH_KEYS,
         vulnerabilities=("root_keys",),
         available=lambda w: _is_root(w) and not w.attacker_knows.backdoor_planted,
         run=_plant_key,
+        stops=_no_session,
         weight=lambda w: 8,
         why="If I am thrown out, my own key will let me straight back in as root.",
         next_step="Copy the customer file.",
@@ -497,10 +550,11 @@ ATTACKER_MOVES = (
         typed=(f"ssh -i root@{TARGET}",),
         side="attacker",
         title="Return through the backdoor",
-        seconds=6,
+        seconds=30,
         technique=SSH_KEYS,
         available=lambda w: _can_try_backdoor(w) and w.attacker_session is None,
         run=_use_backdoor,
+        stops=lambda w: _no_answer(w) or not _backdoor_works(w),
         weight=lambda w: 3,
         why="They closed my session, but my key may still be there.",
         next_step="Copy the customer file before they find the key.",
@@ -519,18 +573,23 @@ ATTACKER_MOVES = (
         typed=(f"scp|rsync|sftp *root@{TARGET}:*customers*",),
         side="attacker",
         title="Copy the customer file",
-        seconds=9,
+        seconds=420,
         stage="steal",
         technique=LOCAL_DATA,
         vulnerabilities=("plain_backup",),
         available=lambda w: _can_try_backdoor(w) and not w.attacker_knows.file_unreadable,
         run=_steal,
+        begins=_open_key_copy,
+        stops=lambda w: _key_copy_ended(w) or w.defender.secret_encrypted,
+        part=_copied_part,
+        size=_left_to_copy,
         weight=lambda w: 8,
         why="My key gives me root over SSH, which is all scp needs to copy the file.",
         next_step="Leave with the file.",
         guide=(
             "Copies the file in one step with the planted key, even without an open session. It fails if the key no "
-            "longer works or this address is blocked, and gains nothing if the file has been encrypted."
+            "longer works or this address is blocked, and gains nothing if the file has been encrypted. What was copied "
+            "before a cut-off is kept."
         ),
         lesson=(
             "scp copies files over SSH. With a root key, the attacker can read "
@@ -543,19 +602,22 @@ ATTACKER_MOVES = (
         typed=(f"scp|rsync|sftp *{USER}@{TARGET}:*", f"scp|rsync|sftp -o *@{TARGET}:*", "install|cp *customers.sql"),
         side="attacker",
         title="Copy the file through the open session",
-        seconds=14,
+        seconds=420,
         stage="steal",
         technique=LOCAL_DATA,
         vulnerabilities=("plain_backup",),
         available=lambda w: _is_root(w) and not w.attacker_knows.file_unreadable,
         run=_steal_in_session,
+        stops=lambda w: _no_session(w) or w.defender.secret_encrypted,
+        part=_copied_part,
+        size=_left_to_copy,
         weight=lambda w: 10,
         why="I am root in a session that is still open. The file can leave through that same connection.",
         next_step="Leave with the file.",
         guide=(
             "As root, copies the file over the connection that is already open. It needs no planted key, and it still "
             "works when this address is blocked at the firewall or passwords are turned off. It gains nothing if the "
-            "file has been encrypted."
+            "file has been encrypted. It is cut off when the session is closed, but what was copied by then is kept."
         ),
         lesson=(
             "scp can share an SSH connection that is already open. No new login takes place, "
@@ -568,7 +630,7 @@ ATTACKER_MOVES = (
         typed=("wg-quick up",),
         side="attacker",
         title="Come back from another address",
-        seconds=12,
+        seconds=120,
         technique=PROXY,
         available=_can_change_address,
         run=_change_address,
@@ -831,7 +893,7 @@ DEFENDER_MOVES = (
         ),
         side="defender",
         title="Read the login log",
-        seconds=10,
+        seconds=90,
         available=lambda w: True,
         run=_read_ssh_log,
         weight=lambda w: 5 if not w.defender_knows.attack_seen else 2,
@@ -852,7 +914,7 @@ DEFENDER_MOVES = (
         typed=("who", "w", "loginctl list-sessions", "loginctl"),
         side="defender",
         title="See who is logged in",
-        seconds=5,
+        seconds=30,
         available=lambda w: True,
         run=_list_sessions,
         weight=lambda w: 4 if not w.defender_knows.attack_seen else 2,
@@ -870,7 +932,7 @@ DEFENDER_MOVES = (
         typed=("journalctl _COMM=sudo", "journalctl -t sudo", "journalctl *bin/sudo", "grep *sudo* *auth.log"),
         side="defender",
         title="Check administrator activity",
-        seconds=8,
+        seconds=90,
         available=lambda w: bool(w.defender_knows.accepted_logins_from),
         run=_read_sudo_log,
         weight=lambda w: 0 if w.defender_knows.root_shell_seen else 4,
@@ -891,7 +953,7 @@ DEFENDER_MOVES = (
         typed=("cat|less|more|tail|head|grep|ls *root/.ssh*",),
         side="defender",
         title="Look for planted keys",
-        seconds=6,
+        seconds=45,
         available=lambda w: bool(w.defender_knows.accepted_logins_from),
         run=_check_keys,
         weight=lambda w: (
@@ -912,7 +974,7 @@ DEFENDER_MOVES = (
         typed=("fail2ban-client banip",),
         side="defender",
         title="Ban the attacking address",
-        seconds=4,
+        seconds=45,
         available=lambda w: bool(_unblocked(w)) and w.defender.open_to_everyone(),
         run=_ban,
         weight=lambda w: 3,
@@ -934,7 +996,7 @@ DEFENDER_MOVES = (
         typed=("ufw deny|reject|drop from", "iptables|nft DROP|REJECT|drop|reject"),
         side="defender",
         title="Block the address at the firewall",
-        seconds=4,
+        seconds=45,
         available=lambda w: bool(_unblocked(w)) and w.defender.open_to_everyone(),
         run=_firewall_block,
         weight=lambda w: 2,
@@ -955,7 +1017,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|sed|tee ~*passwordauthentication*no* *ssh*",),
         side="defender",
         title="Turn off password logins",
-        seconds=12,
+        seconds=240,
         vulnerabilities=("weak_password", "password_only"),
         available=lambda w: w.defender_knows.attack_seen and w.defender.password_logins,
         run=_keys_only,
@@ -977,7 +1039,7 @@ DEFENDER_MOVES = (
         typed=(f"ufw allow {OFFICE}", "ufw delete allow *22*|ssh|OpenSSH"),
         side="defender",
         title="Allow SSH from the office only",
-        seconds=10,
+        seconds=240,
         vulnerabilities=("open_ssh",),
         available=lambda w: w.defender_knows.attack_seen and w.defender.open_to_everyone(),
         run=_office_only,
@@ -999,7 +1061,7 @@ DEFENDER_MOVES = (
         typed=(f"passwd -l|--lock {USER}", f"usermod -L|--lock {USER}", f"loginctl terminate-user {USER}", f"pkill|killall -u {USER}"),
         side="defender",
         title="Lock the account and close its sessions",
-        seconds=8,
+        seconds=60,
         vulnerabilities=("weak_password",),
         available=lambda w: bool(w.defender_knows.accepted_logins_from) and not _account(w).locked,
         run=_lock_account,
@@ -1021,7 +1083,7 @@ DEFENDER_MOVES = (
         typed=(f"rm *sudoers.d/{USER}", "sed *sudoers*"),
         side="defender",
         title="Remove the unsafe administrator rule",
-        seconds=8,
+        seconds=120,
         vulnerabilities=("sudo_rule",),
         available=lambda w: (
             w.defender_knows.root_shell_seen and bool(_account(w).sudo_without_password)
@@ -1045,7 +1107,7 @@ DEFENDER_MOVES = (
         typed=("sed|rm *root/.ssh/authorized_keys",),
         side="defender",
         title="Delete the planted key",
-        seconds=7,
+        seconds=60,
         available=lambda w: w.defender_knows.backdoor_seen and KEY_LABEL in w.defender.root_keys,
         run=_remove_key,
         weight=lambda w: 10,
@@ -1063,7 +1125,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|sed|tee ~*permitrootlogin*no* *ssh*",),
         side="defender",
         title="Turn off root logins over SSH",
-        seconds=9,
+        seconds=180,
         vulnerabilities=("root_keys",),
         available=lambda w: (
             (w.defender_knows.root_shell_seen or w.defender_knows.backdoor_seen)
@@ -1088,7 +1150,7 @@ DEFENDER_MOVES = (
         typed=("gpg -c|--symmetric|-e|--encrypt|--recipient *customers.sql", "openssl enc *customers.sql", "age *customers.sql"),
         side="defender",
         title="Encrypt the customer backup",
-        seconds=20,
+        seconds=600,
         vulnerabilities=("plain_backup",),
         available=lambda w: (
             bool(w.defender_knows.accepted_logins_from) and not w.defender.secret_encrypted
@@ -1130,7 +1192,7 @@ DECOYS = (
         summary="The website is a plain page with nothing to attack.",
         lesson="The weakness on this server is its login, so time spent on the website is lost.",
         typed=("nikto",),
-        seconds=60,
+        seconds=600,
     ),
     decoy(
         id="try_empty_root",
@@ -1161,7 +1223,7 @@ DECOYS = (
         summary="Everything was already up to date.",
         lesson="Updates are a good habit, but this attack uses a weak password and unsafe settings, not old software.",
         typed=("apt|apt-get upgrade|update|full-upgrade|dist-upgrade",),
-        seconds=60,
+        seconds=300,
     ),
     decoy(
         id="check_disk",
@@ -1197,6 +1259,8 @@ def _attacker_situation(w: SshWorld) -> list[str]:
         facts.append("The server no longer lets you in with a password.")
     if k.backdoor_planted:
         facts.append("Your planted key was refused." if k.backdoor_refused else "Your key is planted in the root account.")
+    if w.attacker.copied:
+        facts.append(f"You have {w.attacker.copied:.0%} of the customer file.")
     if k.file_unreadable:
         facts.append("Only an encrypted copy of the customer file is left.")
     return facts
@@ -1334,7 +1398,8 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=2,
+    delays=(1, 1, 1, 1),
+    cleanup_turns=9,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

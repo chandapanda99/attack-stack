@@ -6,7 +6,6 @@ offers here, so a scenario can never contain a command or a result that the engi
 
 from __future__ import annotations
 
-import copy
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -80,10 +79,6 @@ class Obstacle:
     trace: Callable[[World], None] = lambda w: None
     # What the defender's monitoring reports about a refused attempt, if this protection reports it.
     alert: str = ""
-    # How many moves it adds after the first alert, when that is not the same as `costs`. It is fewer when the attacker gets
-    # around it unnoticed, and more when a refused attempt sets off the alert earlier than usual.
-    # An obstacle that can be avoided needs this too, if the way around it is longer.
-    after_alert: int | None = None
     # What else the defender gains with the fix.
     close: Callable[[World], None] = lambda w: None
     # What else the attacker gains by getting around it.
@@ -93,8 +88,6 @@ class Obstacle:
     before: str | None = None
     # The attacker cannot win without getting past it.
     unavoidable: bool = True
-    # How many more moves the attacker needs: getting around it, and usually making the blocked move again.
-    costs: int = 2
     # A move on another route, which the built-in rules turn to while this obstacle is in the way.
     detour: str | None = None
     # How much they favor that move before they meet the obstacle, if that is more than usual.
@@ -111,8 +104,6 @@ class Guardrail:
     turn_on: Callable[[World], None]
     # The weakness that this protection leaves out.
     closes: str | None = None
-    # How many more moves the attacker's shortest route takes.
-    slows: int = 0
     # Obstacles that together with this protection leave the attacker too little chance.
     not_with: tuple[str, ...] = ()
     # Protections that together with this one leave no attack to play at all.
@@ -127,7 +118,7 @@ def vary(
 ) -> Scenario:
     """Add these obstacles and protections. The odds are not balanced yet.
 
-    `make_up` can give the attacker something in return for the moves that obstacles cost, such as more time.
+    `make_up` can give the attacker something in return for the time that obstacles cost, such as an easier password.
     """
     closed = {g.closes for g in guardrails}
     moves = []
@@ -164,11 +155,6 @@ def vary(
     def situation(w: World, side: Side) -> list[str]:
         return scenario.situation(w, side) + [fact for o in obstacles for fact in _facts(o, w, side)]
 
-    # After the alert, the shortest way to win takes this many more moves, so the defender can come in that much later. Any
-    # later, and the attack could be over before the defender moves.
-    longer = sum(g.slows for g in guardrails)
-    for o in obstacles:
-        longer += (o.costs if o.unavoidable else 0) if o.after_alert is None else o.after_alert
     return replace(
         scenario,
         stages=tuple(stages),
@@ -185,8 +171,6 @@ def vary(
         ),
         max_turns=scenario.max_turns + 4 * len(obstacles),
         cleanup_turns=scenario.cleanup_turns + 2 * len(obstacles),
-        fair_delay=scenario.fair_delay + longer,
-        delays=(*scenario.delays, *[scenario.delays[-1]] * (longer + scenario.spare_delay)),
     )
 
 
@@ -215,12 +199,16 @@ def _blocked(move: Move, o: Obstacle) -> Move:
             state.given_up.add(o.id)
         state.met.add(o.id)
         # The first command the move would have used, tried out on nothing.
-        text = _first_command(move, w)
+        text = move.first_command(w)
         o.trace(w)
         summary = o.given_up if o.id in state.given_up else o.refusal
         return Result(False, [Command(text.text, o.error, text.prompt)], summary, o.alert)
 
-    return replace(move, available=available, run=run)
+    def stops(w: World) -> bool:
+        way_around = o.id in w.obstacles.passed and o.id not in w.obstacles.fixed
+        return (o.applies(w, move.id) and not way_around) or bool(move.stops and move.stops(w))
+
+    return replace(move, available=available, run=run, stops=stops)
 
 
 def _detour(move: Move, o: Obstacle) -> Move:
@@ -228,10 +216,6 @@ def _detour(move: Move, o: Obstacle) -> Move:
         return max(move.weight(w), DETOUR if o.id in w.obstacles.met - w.obstacles.passed else o.detour_weight)
 
     return replace(move, weight=weight)
-
-
-def _first_command(move: Move, w: World) -> Command:
-    return move.run(copy.deepcopy(w), random.Random(0)).commands[0]
 
 
 def _around(o: Obstacle) -> Move:
@@ -251,7 +235,16 @@ def _around(o: Obstacle) -> Move:
         o.gain(w)
         return Result(True, [Command(text, o.around.output, o.prompt)], o.around.summary)
 
-    return _move(o.around, "attacker", available, run, stage=o.id, technique=o.technique, vulnerabilities=(o.id,))
+    return _move(
+        o.around,
+        "attacker",
+        available,
+        run,
+        stage=o.id,
+        technique=o.technique,
+        vulnerabilities=(o.id,),
+        stops=lambda w: o.id in w.obstacles.fixed,
+    )
 
 
 def _fix(o: Obstacle, prompt: str) -> Move:
@@ -292,54 +285,74 @@ TARGET = 0.42
 MARGIN = 0.1
 # Both sides must really be able to win.
 FEWEST_DEFENDER_WINS = 0.1
-# No single delay may be this common, or runs would all open the same way.
-MOST_COMMON = 0.65
+# How much slower or faster than usual the attacker may work in a new scenario. Any faster would not be believable.
+SLOWEST, FASTEST = 1.5, 0.35
 
 
 class Unfair(ValueError):
-    """No choice of delays makes this scenario fair."""
+    """No pace makes this scenario fair."""
 
 
 @dataclass(frozen=True)
 class Odds:
     """How a scenario turns out when the built-in rules play both sides."""
 
-    # How often each delay between the alert and the defender happens. These come as close to the wanted odds as this
-    # scenario allows.
-    delays: tuple[float, ...]
+    # How long the attacker's moves take, compared with the standard scenario. Obstacles cost time, and a faster attacker
+    # makes up for it. This comes as close to the wanted odds as the scenario allows.
+    pace: float
     # The share of runs that the attacker wins.
     attacker: float
     # The side that wins too easily, or None when it is fair.
     favors: Side | None = None
 
 
-def balance(scenario: Scenario, target: float = TARGET, games: int = 100) -> Odds:
-    """Choose how often each delay after the alert happens, so that the attacker wins about this share of runs."""
-    wins, held = [], 0
-    for length in range(len(scenario.delays)):
-        outcomes = [_finish(scenario, seed, length) for seed in range(games)]
-        wins.append(outcomes.count("attacker") / games)
-        held += outcomes.count("defender")
+def at_pace(scenario: Scenario, pace: float) -> Scenario:
+    """The same scenario with an attacker who works faster or slower."""
 
-    def odds(weights: Sequence[float]) -> float:
-        return sum(w * p for w, p in zip(weights, wins, strict=True)) / sum(weights)
+    def paced(move: Move) -> Move:
+        if move.side == "defender" or move.steady:
+            return move
+        return replace(move, seconds=max(1, round(move.seconds * pace)))
 
-    # A larger tilt makes long delays more common.
-    tilts = [1.25**n for n in range(-14, 15)]
-    choices = [tuple(w * tilt**length for length, w in enumerate(scenario.delays)) for tilt in tilts]
-    if len(wins) > 1:
-        choices = [weights for weights in choices if max(weights) <= MOST_COMMON * sum(weights)]
-    best = min(choices, key=lambda weights: abs(odds(weights) - target))
+    return replace(scenario, moves=tuple(paced(m) for m in scenario.moves))
+
+
+def balance(scenario: Scenario, target: float = TARGET, games: int = 200, steps: int = 6) -> Odds:
+    """Choose how fast the attacker works, so that they win about this share of runs."""
+
+    def play(pace: float) -> tuple[float, float, bool]:
+        paced = at_pace(scenario, pace)
+        runs = [_finish(paced, seed) for seed in range(games)]
+        outcomes = [run.outcome for run in runs]
+        # The attack must never be over before the defender can do anything.
+        too_fast = any(run.looked_at is None for run in runs)
+        return outcomes.count("attacker") / games, outcomes.count("defender") / games, too_fast
+
+    best = None
+    fast, slow = FASTEST, SLOWEST
+    pace = 1.0
+    for _ in range(steps):
+        won, held, too_fast = play(pace)
+        if not too_fast and (best is None or abs(won - target) < abs(best[1] - target)):
+            best = pace, won, held
+        if won > target or too_fast:
+            fast = pace
+        else:
+            slow = pace
+        pace = (fast * slow) ** 0.5
+    if best is None:
+        return Odds(slow, won, "attacker")
+    pace, won, held = best
     favors: Side | None = None
-    if odds(best) < target - MARGIN:
+    if won < target - MARGIN:
         favors = "defender"
-    elif odds(best) > target + MARGIN or held < FEWEST_DEFENDER_WINS * games * len(wins):
+    elif won > target + MARGIN or held < FEWEST_DEFENDER_WINS:
         favors = "attacker"
-    return Odds(tuple(round(w / sum(best), 4) for w in best), odds(best), favors)
+    return Odds(round(pace, 3), won, favors)
 
 
-def _finish(scenario: Scenario, seed: int, delay: int) -> str | None:
-    run = Run(scenario, seed, delay)
+def _finish(scenario: Scenario, seed: int) -> Run:
+    run = Run(scenario, seed)
     while run.outcome is None:
         run.play(rules.choose(run))
-    return run.outcome
+    return run

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -67,6 +68,7 @@ class Move:
     id: str
     side: Side
     title: str
+    # How long it usually takes on the simulated clock.
     seconds: int
     available: Callable[[World], bool]
     run: Callable[[World, random.Random], Result]
@@ -93,6 +95,26 @@ class Move:
     check_typed: Callable[[World, str], str | None] | None = None
     # A weak idea, offered only to people. Agents and the built-in rules never see it.
     decoy: bool = False
+    # The true state: whether this move cannot go on, so that it fails at once or is cut off halfway.
+    # `run` must fail whenever this is true.
+    stops: Callable[[World], bool] | None = None
+    # Keeps what this share of the move had achieved when it was cut off. Returns what the terminal had printed by then, and
+    # a sentence about it. Leave it out when half a move achieves nothing.
+    part: Callable[[World, float], tuple[str, str]] | None = None
+    # What is already true when it starts and not only when it is done, such as a first line in a log. It can also set
+    # `World.connected`. It is left out when the move is refused.
+    begins: Callable[[World], None] | None = None
+    # How much work there is compared with the usual amount.
+    size: Callable[[World], float] = lambda w: 1
+    # It runs on a timer, so it always takes exactly this long, whoever does it.
+    steady: bool = False
+
+    def usual_seconds(self, world: World) -> int:
+        return max(1, round(self.seconds * self.size(world)))
+
+    def first_command(self, world: World) -> Command:
+        """The first command it would use now, tried out on a copy."""
+        return self.run(copy.deepcopy(world), random.Random(0)).commands[0]
 
 
 @dataclass(frozen=True)
@@ -122,13 +144,12 @@ class Scenario:
     max_turns: int = 40
     # Turns the defender gets to clean up once the attacker has run out of options.
     cleanup_turns: int = 6
-    # The attacker works alone until a move raises an alert. This is how often it then gets 0, 1, 2 and so on more moves
-    # before somebody looks at the alert. The defender is never told.
-    delays: tuple[float, ...] = (1,)
+    # The attacker works alone until a move raises an alert. This is how often 0, 1, 2 and so on times `look_after` then
+    # go by before somebody looks at it. Longer than a few minutes, and the wait alone would decide who wins.
+    delays: tuple[float, ...] = (1, 1, 1, 1)
+    look_after: int = 120
     # The longest delay when a person defends. It leaves them at least two moves: one to look and one to act.
-    fair_delay: int = 0
-    # How many more moves the delay in a new scenario may last. Obstacles slow the attacker down, and this makes up for it.
-    spare_delay: int = 0
+    fair_delay: int = 1
     # Who is attacked and what is at stake, when the scenario was written for this run.
     story: str = ""
     _by_id: dict[str, Move] = field(init=False, repr=False, default_factory=dict)

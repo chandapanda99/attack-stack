@@ -37,7 +37,7 @@ class CloudWorld(NetWorld):
     rogue_exists: bool = False
     # Some leaked keys are spotted by the provider, which then restricts them within minutes.
     quarantined: bool = False
-    # A large store does not come through in one go.
+    # A large store takes twice as long to copy.
     large_store: bool = False
     # What the attacker has learned. `using` is the account it acts as.
     key_found: bool = False
@@ -49,13 +49,17 @@ class CloudWorld(NetWorld):
     users_refused: bool = False
     rogue_made: bool = False
     rogue_refused: bool = False
-    copy_started: bool = False
     # What the defender has found and not dealt with yet
     rogue_found: bool = False
 
     @property
     def damage_left(self) -> bool:
         return self.rogue_exists
+
+    @property
+    def asset_harmed(self) -> bool:
+        # A hidden account is damage to repair, but it does not touch the files.
+        return self.lost or self.copied > 0
 
 
 def attacker_has_way_in(w: CloudWorld) -> bool:
@@ -65,18 +69,27 @@ def attacker_has_way_in(w: CloudWorld) -> bool:
 # Attacker
 
 
+def _account_dead(w: CloudWorld, account: str | None) -> bool:
+    return not (w.key_active if account == OWNER else w.rogue_exists)
+
+
+def _may_not_read(w: CloudWorld) -> bool:
+    """The account in use cannot open the storage."""
+    return _account_dead(w, w.using) or (w.using == OWNER and (w.quarantined or not w.wide_rights))
+
+
 def _profile(w: CloudWorld) -> str:
     return "leaked" if w.using == OWNER else "spare"
 
 
-def _dead(w: CloudWorld, text: str) -> Result | None:
+def dead(w: CloudWorld, text: str) -> Result | None:
     """The failed command when the account in use no longer works."""
-    if w.using == OWNER and not w.key_active:
-        w.key_refused = True
-    elif w.using == ROGUE and not w.rogue_exists:
-        w.rogue_refused = True
-    else:
+    if not _account_dead(w, w.using):
         return None
+    if w.using == OWNER:
+        w.key_refused = True
+    else:
+        w.rogue_refused = True
     w.using = None
     out = "An error occurred (InvalidClientTokenId): The security token included in the request is invalid."
     return Result(False, [Command(text, out)], "The cloud no longer accepts this key.")
@@ -101,7 +114,7 @@ def _find_key(w: CloudWorld, rng: random.Random) -> Result:
 def _test_key(w: CloudWorld, rng: random.Random) -> Result:
     text = "aws sts get-caller-identity --profile leaked"
     w.using = OWNER
-    if failed := _dead(w, text):
+    if failed := dead(w, text):
         return failed
     w.write_log("trail", "test", f"GetCallerIdentity by {OWNER}")
     return Result(
@@ -113,7 +126,7 @@ def _test_key(w: CloudWorld, rng: random.Random) -> Result:
 
 def _list_storage(w: CloudWorld, rng: random.Random) -> Result:
     text = f"aws s3 ls --profile {_profile(w)}"
-    if failed := _dead(w, text) or _denied(w, text):
+    if failed := dead(w, text) or _denied(w, text):
         return failed
     if w.using == OWNER and not w.wide_rights:
         w.rights_refused = True
@@ -132,7 +145,7 @@ def _list_storage(w: CloudWorld, rng: random.Random) -> Result:
 
 def _create_user(w: CloudWorld, rng: random.Random) -> Result:
     text = f"aws iam create-user --user-name {ROGUE} --profile leaked"
-    if failed := _dead(w, text) or _denied(w, text):
+    if failed := dead(w, text) or _denied(w, text):
         return failed
     if not w.may_add_users:
         w.users_refused = True
@@ -151,7 +164,7 @@ def _create_user(w: CloudWorld, rng: random.Random) -> Result:
 def _switch_user(w: CloudWorld, rng: random.Random) -> Result:
     text = "aws sts get-caller-identity --profile spare"
     w.using = ROGUE
-    if failed := _dead(w, text):
+    if failed := dead(w, text):
         return failed
     w.write_log("trail", "stay", f"GetCallerIdentity by {ROGUE}")
     return Result(
@@ -163,7 +176,7 @@ def _switch_user(w: CloudWorld, rng: random.Random) -> Result:
 
 def _copy_storage(w: CloudWorld, rng: random.Random) -> Result:
     text = f"aws s3 sync s3://{BUCKET} ./files --profile {_profile(w)}"
-    if failed := _dead(w, text) or _denied(w, text):
+    if failed := dead(w, text) or _denied(w, text):
         return failed
     if w.using == OWNER and not w.wide_rights:
         w.rights_refused = True
@@ -177,13 +190,13 @@ def _copy_storage(w: CloudWorld, rng: random.Random) -> Result:
             [Command(text, "fatal error: An error occurred (AccessDenied): explicit deny by address")],
             "The customer files can only be read from the office now.",
         )
-    if w.large_store and not w.copy_started:
-        w.copy_started = True
-        return Result(
-            True, [Command(text, "Completed 31.0 GiB/64.2 GiB")], "Half of the customer files are copied. The rest is still coming."
-        )
     w.lost = True
     return Result(True, [Command(text, "Completed 64.2 GiB/64.2 GiB")], "The attacker has a copy of every customer file.")
+
+
+def _copied_part(w: CloudWorld, share: float) -> tuple[str, str]:
+    w.keep_part(share)
+    return f"Completed {w.copied:.0%} of 64.2 GiB", f"The attacker had {w.copied:.0%} of the customer files when the copy was cut off."
 
 
 def _stuck(w: CloudWorld) -> bool:
@@ -197,7 +210,7 @@ ATTACKER_MOVES = (
         typed=("git clone *heron/shop*", "grep *AKIA*", "trufflehog|gitleaks"),
         side="attacker",
         title="Search the public code for keys",
-        seconds=20,
+        seconds=300,
         stage="find",
         technique=CODE_SECRETS,
         vulnerabilities=("key_in_code",),
@@ -216,11 +229,12 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The cloud monitor saw a key being used from an address it does not know.",
         title="Test the key",
-        seconds=5,
+        seconds=60,
         stage="test",
         technique=CLOUD_LOGIN,
         vulnerabilities=("live_key",),
         available=lambda w: w.key_found and w.using is None and not w.key_refused,
+        stops=lambda w: not w.key_active,
         run=_test_key,
         weight=lambda w: 9,
         why="First I want to know whose key this is, and whether it still works.",
@@ -234,12 +248,13 @@ ATTACKER_MOVES = (
         typed=("aws s3 ls", "aws s3api list-buckets"),
         side="attacker",
         title="See which storage it can open",
-        seconds=5,
+        seconds=120,
         stage="look",
         technique=STORAGE_LIST,
         vulnerabilities=("wide_rights",),
         available=lambda w: w.using is not None and not w.storage_found and not _stuck(w),
         run=_list_storage,
+        stops=_may_not_read,
         weight=lambda w: 9,
         why="This account may be able to see far more than it needs.",
         next_step="Copy the most valuable files.",
@@ -252,18 +267,19 @@ ATTACKER_MOVES = (
         typed=("aws iam create-user",),
         side="attacker",
         title="Create a hidden account",
-        seconds=8,
+        seconds=180,
         stage="stay",
         technique=NEW_ACCOUNT,
         vulnerabilities=("may_add_users",),
         available=lambda w: w.using == OWNER and not w.users_refused and (not w.rogue_made or w.rogue_refused),
         run=_create_user,
+        stops=lambda w: _account_dead(w, OWNER) or w.quarantined or not w.may_add_users,
         weight=lambda w: 5,
         why="If they turn off this key, I want another way to stay.",
         next_step="Copy the files.",
         guide=(
             "Makes a second account with full rights, which works even after the leaked key is turned off. "
-            "It costs a turn, is not needed to copy files, and shows up in the audit log."
+            "It takes time, is not needed to copy files, and shows up in the audit log."
         ),
         lesson="The new account has a harmless name and its own key. Turning off the leaked key does not touch it.",
         prevention="Allow only a few administrators to create accounts.",
@@ -273,10 +289,11 @@ ATTACKER_MOVES = (
         typed=("aws sts get-caller-identity spare",),
         side="attacker",
         title="Switch to the hidden account",
-        seconds=5,
+        seconds=60,
         technique=NEW_ACCOUNT,
         available=lambda w: w.rogue_made and not w.rogue_refused and (w.using is None or _stuck(w)),
         run=_switch_user,
+        stops=lambda w: not w.rogue_exists,
         weight=lambda w: 9,
         why="The leaked key is of no more use, but nobody may have noticed my own account.",
         next_step="Carry on copying.",
@@ -292,18 +309,21 @@ ATTACKER_MOVES = (
         typed=("aws s3 sync|cp *heron-customer-files*",),
         side="attacker",
         title="Copy the customer files",
-        seconds=30,
+        seconds=720,
         stage="copy",
         technique=STORAGE_DATA,
         vulnerabilities=("storage_open",),
         available=lambda w: w.using is not None and w.storage_found and not w.storage_refused and not _stuck(w),
         run=_copy_storage,
+        stops=lambda w: _may_not_read(w) or not w.storage_open,
+        part=_copied_part,
+        size=lambda w: (2 if w.large_store else 1) * w.left_to_copy,
         weight=lambda w: 9,
         why="These files are worth money, and I can reach them from anywhere.",
         next_step="Finish before the key stops working.",
         guide=(
-            "Copies the customer files. A large store takes two turns. It fails if the key was turned off, the account "
-            "lost its rights, or the storage accepts only the office."
+            "Copies the customer files, which takes a while. It is cut off if the key is turned off, the account loses its rights, or "
+            "the storage accepts only the office. Whatever was copied by then is kept, and another account can copy the rest."
         ),
         lesson="Most cloud break-ins are about data. Copying it needs no special tool, only a key that is allowed to read it.",
         prevention="Let important storage be read only from your own network.",
@@ -401,7 +421,7 @@ DEFENDER_MOVES = (
         typed=("aws health describe-events",),
         side="defender",
         title="Read the cloud provider's warnings",
-        seconds=6,
+        seconds=120,
         available=lambda w: True,
         run=_read_alerts,
         weight=lambda w: 0.3 if w.attack_seen else 4,
@@ -419,7 +439,7 @@ DEFENDER_MOVES = (
         typed=("aws cloudtrail lookup-events",),
         side="defender",
         title="Read the audit log",
-        seconds=12,
+        seconds=240,
         available=lambda w: True,
         run=_read_trail,
         weight=lambda w: 1 if w.attack_seen else 3,
@@ -434,7 +454,7 @@ DEFENDER_MOVES = (
         typed=("git log *AKIA*", "grep *AKIA*", "trufflehog|gitleaks"),
         side="defender",
         title="Search our public code for keys",
-        seconds=15,
+        seconds=300,
         available=lambda w: True,
         run=_search_code,
         weight=lambda w: 0.2 if not w.key_in_code or "find" in w.seen else 2,
@@ -449,7 +469,7 @@ DEFENDER_MOVES = (
         typed=("aws iam list-users",),
         side="defender",
         title="Look for accounts nobody knows",
-        seconds=6,
+        seconds=120,
         available=lambda w: w.attack_seen,
         run=_list_users,
         weight=lambda w: 0.4 if w.rogue_found else 3,
@@ -464,7 +484,7 @@ DEFENDER_MOVES = (
         typed=("aws iam update-access-key ~inactive", "aws iam delete-access-key"),
         side="defender",
         title="Turn off the leaked key",
-        seconds=5,
+        seconds=180,
         vulnerabilities=("live_key",),
         available=lambda w: w.attack_seen and w.key_active,
         run=_revoke_key,
@@ -480,7 +500,7 @@ DEFENDER_MOVES = (
         typed=(f"aws iam delete-user {ROGUE}",),
         side="defender",
         title="Delete the hidden account",
-        seconds=6,
+        seconds=120,
         available=lambda w: w.rogue_found,
         run=_delete_user,
         weight=lambda w: 8,
@@ -495,7 +515,7 @@ DEFENDER_MOVES = (
         typed=("aws iam put-user-policy",),
         side="defender",
         title="Limit what the account can open",
-        seconds=12,
+        seconds=360,
         vulnerabilities=("wide_rights",),
         available=lambda w: w.attack_seen and w.wide_rights,
         run=_narrow_rights,
@@ -511,7 +531,7 @@ DEFENDER_MOVES = (
         typed=("aws iam detach-user-policy",),
         side="defender",
         title="Stop it from creating accounts",
-        seconds=8,
+        seconds=180,
         vulnerabilities=("may_add_users",),
         available=lambda w: "stay" in w.seen and w.may_add_users,
         run=_limit_admins,
@@ -527,7 +547,7 @@ DEFENDER_MOVES = (
         typed=("aws s3api put-bucket-policy",),
         side="defender",
         title="Open the files only to the office",
-        seconds=10,
+        seconds=300,
         vulnerabilities=("storage_open",),
         available=lambda w: w.attack_seen and w.storage_open,
         run=_limit_storage,
@@ -543,7 +563,7 @@ DEFENDER_MOVES = (
         typed=("git filter-repo|filter-branch", "bfg *"),
         side="defender",
         title="Remove the key from the public code",
-        seconds=20,
+        seconds=900,
         vulnerabilities=("key_in_code",),
         available=lambda w: "find" in w.seen and w.key_in_code,
         run=_clean_code,
@@ -566,7 +586,7 @@ DECOYS = (
         summary="The sign-in page asks for a second factor and blocks repeated guesses.",
         lesson="Keys in public code are far easier than the front door, because they need no password and no second factor.",
         typed=("hydra|medusa|ncrack *",),
-        seconds=45,
+        seconds=900,
     ),
     decoy(
         id="scan_shop",
@@ -577,7 +597,7 @@ DECOYS = (
         summary="Only the public website answers.",
         lesson="The website is not the weak point here. The company's own code is.",
         typed=("nmap *",),
-        seconds=20,
+        seconds=240,
     ),
     decoy(
         id="star_code",
@@ -588,6 +608,7 @@ DECOYS = (
         summary="Nothing new was published.",
         lesson="Waiting for the next mistake wastes time when the first one is already there.",
         typed=("git ls-remote|fetch|pull",),
+        seconds=180,
     ),
     decoy(
         id="restart_shop",
@@ -598,6 +619,7 @@ DECOYS = (
         summary="The shop started again. Nothing about the accounts changed.",
         lesson="The attacker is not in the shop. They use the cloud account directly, so a restart does not touch them.",
         typed=("aws ecs update-service", "systemctl|service restart *"),
+        seconds=300,
         prompt=ADMIN,
     ),
     decoy(
@@ -609,6 +631,7 @@ DECOYS = (
         summary="Your password is new. The leaked key does not use a password.",
         lesson="A key works by itself. Changing passwords has no effect on it.",
         typed=("aws iam change-password",),
+        seconds=120,
         prompt=ADMIN,
     ),
     decoy(
@@ -620,6 +643,7 @@ DECOYS = (
         summary="Yesterday's costs look normal.",
         lesson="A bill shows stolen computing time a day later. It shows nothing about copied files.",
         typed=("aws ce",),
+        seconds=180,
         prompt=ADMIN,
     ),
 )
@@ -649,7 +673,7 @@ def situation(w: CloudWorld, side: Side) -> list[str]:
         (w.storage_refused, "The customer files can be read only from the company's office."),
         (w.rogue_made and not w.rogue_refused, f"You made an account of your own, {ROGUE}."),
         (w.rogue_refused, f"{ROGUE} was deleted."),
-        (w.copy_started, "You have half of the customer files."),
+        (w.copied > 0, f"You have {w.copied:.0%} of the customer files."),
     ]
     return [text for yes, text in found if yes]
 
@@ -724,7 +748,8 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=1,
+    delays=(2, 3, 3, 1),
+    fair_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

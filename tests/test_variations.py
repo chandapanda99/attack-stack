@@ -8,7 +8,6 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 from test_ai import ModelRequestRejected, answering
-from test_scenarios import LUCKY_WORLD, QUICKEST, Lucky
 
 from attackstack.ai.players import Players
 from attackstack.ai.writer import NO_GUARDRAIL, Writer
@@ -16,7 +15,7 @@ from attackstack.engine import coach
 from attackstack.engine.game import Decision, Run
 from attackstack.engine.rename import Renamer, align, rename
 from attackstack.engine.rules import choose
-from attackstack.engine.variation import MARGIN, MOST_COMMON, vary
+from attackstack.engine.variation import FASTEST, MARGIN, SLOWEST, at_pace, vary
 from attackstack.scenarios import SCENARIOS
 from attackstack.server.app import create_app
 from attackstack.variations import OBSTACLES, VARIATIONS, Picks, build, build_fair, pick
@@ -104,7 +103,8 @@ def test_random_play_never_breaks_a_new_scenario(attack):
         texts += [t for m in scenario.moves for t in (m.title, m.lesson, m.prevention, m.why, m.next_step, m.guide)]
         while run.outcome is None:
             texts += run.situation("attacker") + run.situation("defender")
-            turn = run.play(Decision(rng.choice(run.options()).id, "", ""))
+            run.play(Decision(rng.choice(run.options()).id, "", ""))
+        for turn in run.turns:
             texts += [turn.summary, *(t for c in turn.commands for t in (c.prompt, c.text, c.output))]
         left = {match[0] for text in texts for match in whole.finditer(text)}
         assert not left, f"old names are still there: {left}"
@@ -129,34 +129,13 @@ def test_the_commands_of_a_new_scenario_can_be_typed(attack):
 
 
 @every_attack
-def test_the_attack_is_never_over_before_the_defender_can_move(attack):
-    for seed in range(120):
-        scenario, _ = varied(attack, seed, names=False)
-        run = Run(scenario, seed, len(scenario.delays) - 1)
-        while run.to_move == "attacker" and run.outcome is None:
-            run.play(choose(run))
-        assert run.outcome is None
-
-
-@every_attack
-def test_a_person_defending_still_gets_two_moves(attack):
-    variation = VARIATIONS[attack]
-    ways = tuple(o.around.id for o in variation.obstacles)
-    fewest = 99
-    for seed in range(60):
-        scenario, _ = varied(attack, seed, names=False)
-        run = Run(scenario, seed, scenario.fair_delay)
-        for name, value in LUCKY_WORLD.get(attack, {}).items():
-            setattr(run.world, name, value)
-        if attack == "phishing":
-            run.rng = Lucky()
-        idle = next(m.id for m in scenario.moves if m.side == "defender" and m.decoy)
-        while run.outcome is None and len(run.history("defender")) < 2:
-            possible = [m.id for m in run.options()]
-            wanted = (*QUICKEST[attack][:1], *ways, *QUICKEST[attack][1:]) if run.to_move == "attacker" else (idle,)
-            run.play(Decision(next((m for m in wanted if m in possible), possible[0]), "", ""))
-        fewest = min(fewest, len(run.history("defender")))
-    assert fewest >= 2
+def test_only_the_attackers_own_work_goes_faster(attack):
+    base = SCENARIOS[attack]
+    fast = at_pace(base, 0.5)
+    for before, after in zip(base.moves, fast.moves, strict=True):
+        paced = before.side == "attacker" and not before.steady
+        assert after.seconds == (round(before.seconds * 0.5) if paced else before.seconds)
+    assert fast.delays == base.delays and fast.look_after == base.look_after
 
 
 @every_attack
@@ -164,7 +143,9 @@ def test_a_new_scenario_is_fair_and_its_opening_varies(attack):
     variation, rng = VARIATIONS[attack], random.Random(attack)
     scenario, picks = build_fair(SCENARIOS[attack], variation.prepared[0], [], rng, "new")
     assert len(picks.obstacles) == OBSTACLES
-    assert max(scenario.delays) <= MOST_COMMON
+    assert (scenario.delays, scenario.look_after) == (SCENARIOS[attack].delays, SCENARIOS[attack].look_after)
+    paces = [scenario.move(m.id).seconds / m.seconds for m in SCENARIOS[attack].moves if m.side == "attacker" and not m.steady]
+    assert FASTEST - 0.02 <= min(paces) <= max(paces) <= SLOWEST + 0.02
     wins = sum(finish(scenario, seed).outcome == "attacker" for seed in range(1000, 1400)) / 400
     # A little more room than the balancing leaves, because these are other games.
     assert abs(wins - variation.target) <= MARGIN + 0.07

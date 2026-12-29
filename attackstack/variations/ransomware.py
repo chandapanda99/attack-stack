@@ -7,7 +7,19 @@ from collections.abc import Mapping
 
 from ..engine.scenario import Result, Technique
 from ..engine.variation import Action, Guardrail, Obstacle
-from ..scenarios.ransomware import ENCRYPT, INSIDE, PASSWORD, TARGET, USER, OfficeWorld, _blocked, _inside, _key_works, _password_works
+from ..scenarios.ransomware import (
+    ENCRYPT,
+    INSIDE,
+    PASSWORD,
+    TARGET,
+    USER,
+    OfficeWorld,
+    _blocked,
+    _closed,
+    _inside,
+    _key_works,
+    _password_works,
+)
 from .kit import Setting, Variation, Word, a_password, an_address
 
 DEVICES = Technique("T1098.005", "Device Registration", "Persistence")
@@ -17,6 +29,10 @@ FILE_PASSWORDS = Technique("T1552.001", "Credentials In Files", "Credential Acce
 
 def _from_outside(w: OfficeWorld, text: str) -> tuple[str, Result | None]:
     return text, _blocked(w, text)
+
+
+def _in_session(w: OfficeWorld, text: str) -> tuple[str, Result | None]:
+    return text, None if _inside(w) else _closed(text)
 
 
 def _refused_login(w: OfficeWorld) -> None:
@@ -33,7 +49,6 @@ OBSTACLES = (
         error=f"{USER}@{TARGET}'s password:\nThis device is not registered for {USER}.",
         refusal="The password is right, but the server does not know this device.",
         alert="The server refused a login from a device it does not know.",
-        after_alert=4,
         applies=lambda w, move: w.reachable(w.address) and _password_works(w),
         ready=lambda w: w.can_connect() and not _inside(w) and not w.password_refused,
         seals=lambda w: not w.session and not _key_works(w),
@@ -53,7 +68,7 @@ OBSTACLES = (
             output="Password accepted. This device is now registered.",
             summary="The server registered the attacker's computer after asking only for the stolen password.",
             typed=(f"ssh {USER}@{TARGET} *register*",),
-            seconds=9,
+            seconds=90,
             why="I have the password. If that is enough to add a device, this check stops nobody.",
             next_step="Log in from the device I just registered.",
             guide=(
@@ -70,6 +85,7 @@ OBSTACLES = (
             output="1 new device removed. New devices need approval.",
             summary="The device that was just added is removed, and new ones need an administrator. Open sessions stay open.",
             typed=("device-policy *",),
+            seconds=120,
             weight=3,
             why="A strange computer was added to our list with nothing but a password.",
             next_step="Close any session that is already open.",
@@ -89,8 +105,9 @@ OBSTACLES = (
         blocks=("bring_tool", "encrypt_files"),
         error="bash: /tmp/locker: removed by the malware scanner",
         refusal="The malware scanner recognized the program and removed it.",
-        applies=lambda w, move: w.programs_anywhere and (move == "bring_tool" or w.tool_present),
+        applies=lambda w, move: _inside(w) and w.programs_anywhere and (move == "bring_tool" or w.tool_present),
         ready=_inside,
+        send=_in_session,
         technique=SWITCH_OFF,
         prompt=INSIDE,
         weakness="Any user can pause the scanner",
@@ -106,7 +123,7 @@ OBSTACLES = (
             output="Scanning is paused for 8 hours.",
             summary="An ordinary account was allowed to pause the malware scanner.",
             typed=("scanner-control *pause*|*stop*|*off*",),
-            seconds=5,
+            seconds=45,
             why="The scanner is in my way. Some of them can be paused by anyone who is logged in.",
             next_step="Bring in the program while nobody is checking.",
             guide="Tries to pause the malware scanner from this account. It fails if only administrators can do that.",
@@ -120,6 +137,7 @@ OBSTACLES = (
             output="Scanning is on. Settings are locked.",
             summary="The malware scanner is running, and only an administrator can pause it.",
             typed=("scanner-control *lock*|*resume*",),
+            seconds=60,
             weight=4,
             why="Protection that anyone can switch off is no protection.",
             next_step="Get the attacker out.",
@@ -139,8 +157,9 @@ OBSTACLES = (
         blocks=("delete_backups",),
         error="rm: cannot remove '/srv/backups/nightly': the backup password is required",
         refusal="The backups need a separate password.",
-        applies=lambda w, move: not w.backups_protected,
+        applies=lambda w, move: _inside(w) and not w.backups_protected,
         ready=_inside,
+        send=_in_session,
         technique=FILE_PASSWORDS,
         prompt=INSIDE,
         weakness="Backup password in a script",
@@ -156,7 +175,7 @@ OBSTACLES = (
             output="nightly.sh: backup_password=******** (simulated)",
             summary="The nightly backup script holds the password, and every user can read it.",
             typed=("grep *backup*", "cat|less|more */srv/scripts*"),
-            seconds=8,
+            seconds=90,
             why="The backup runs by itself each night, so its password must be written down somewhere.",
             next_step="Delete the backups with it.",
             guide="Searches the scripts on the server for the backup password. It fails if the password was changed or moved.",
@@ -170,6 +189,7 @@ OBSTACLES = (
             output="Password changed. nightly.sh no longer contains it.",
             summary="The backups have a new password, and no script gives it away.",
             typed=("rotate-backup-password *",),
+            seconds=120,
             weight=4,
             why="The password for our backups is in a script that the stolen account can read.",
             next_step="Copy the backups to another machine.",
@@ -189,8 +209,9 @@ OBSTACLES = (
         blocks=("encrypt_files",),
         error="locker: 0 of 18204 files, stopped by the change limit",
         refusal="The server noticed too many changes at once and stopped the program.",
-        applies=lambda w, move: w.tool_present and w.programs_anywhere and w.shares_open,
+        applies=lambda w, move: _inside(w) and w.tool_present and w.programs_anywhere and w.shares_open,
         ready=lambda w: _inside(w) and w.tool_ready,
+        send=_in_session,
         technique=ENCRYPT,
         prompt=INSIDE,
         weakness="Slow changes go unnoticed",
@@ -206,7 +227,7 @@ OBSTACLES = (
             output="locker: test passed, not stopped (simulated)",
             summary="At a slower pace, the program stays under the limit and nothing stops it.",
             typed=("locker *per-minute*|*slow*|*delay*",),
-            seconds=12,
+            seconds=120,
             why="The limit looks at one minute. I can simply take longer.",
             next_step="Encrypt the files at the slower pace.",
             guide=(
@@ -223,6 +244,7 @@ OBSTACLES = (
             output="changes_per_day = 300",
             summary="An account that changes more than 300 files in a day is stopped, however slowly it goes.",
             typed=("echo|printf|sed|tee *changes_per_day*",),
+            seconds=90,
             weight=3,
             why="Someone is testing how fast they can change files before we notice.",
             next_step="Get the attacker out.",
@@ -260,7 +282,7 @@ GUARDRAILS = (
 def names(words: Mapping[str, str], rng: random.Random) -> dict[str, str]:
     kind, user = words["organization_kind"], words["user"]
     one, two, three = words["folder_1"], words["folder_2"], words["folder_3"]
-    files = rng.randrange(6000, 40000) // 2 * 2
+    files = rng.randrange(6000, 40000)
     size = str(rng.randrange(80, 900))
     return {
         TARGET: an_address(rng),
@@ -280,9 +302,6 @@ def names(words: Mapping[str, str], rng: random.Random) -> dict[str, str]:
         "2026-budget.xlsx": f"{one}-2026.xlsx",
         "lease.pdf": f"{two}-signed.pdf",
         "18204": str(files),
-        "9102": str(files // 2),
-        "9100": str(files // 2 - 2),
-        "18202": str(files - 2),
         "212 GB": f"{size} GB",
     }
 

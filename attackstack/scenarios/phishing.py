@@ -45,7 +45,7 @@ class MailWorld(NetWorld):
     mailbox_open: bool = True
     blocked_senders: set[str] = field(default_factory=set)
     reset: set[str] = field(default_factory=set)
-    # A large mailbox does not come through in one go.
+    # A large mailbox takes half as long again to copy.
     large_mailbox: bool = False
     # Whose account the attacker is signed in to right now
     session: str | None = None
@@ -66,7 +66,6 @@ class MailWorld(NetWorld):
     rule_planted: bool = False
     rule_refused: bool = False
     mailbox_refused: bool = False
-    copy_started: bool = False
     # What the defender has found and not dealt with yet
     known: set[str] = field(default_factory=set)
     rule_found: bool = False
@@ -101,6 +100,35 @@ def attacker_has_way_in(w: MailWorld) -> bool:
 
 
 # Attacker
+
+
+def _no_answer(w: MailWorld) -> bool:
+    return not w.reachable(w.address)
+
+
+def _closed(text: str) -> Result:
+    """What a request shows when the defender has ended the session it needed."""
+    return Result(False, [Command(text, "401 Unauthorized: session ended")], "The attacker's session was closed.")
+
+
+def _emails_stopped(w: MailWorld) -> bool:
+    return not (w.lookalikes_accepted and w.unknown_sites_open) or w.sender in w.blocked_senders
+
+
+def _copy_stopped(w: MailWorld) -> bool:
+    # A copy that is already running outlasts a new firewall rule.
+    return (_no_answer(w) and not w.connected) or not _inside(w) or not w.mailbox_open
+
+
+def _start_copy(w: MailWorld) -> None:
+    w.connected = True
+    w.write_log("login", "mail", f"{w.session} is copying the whole customers mailbox")
+
+
+def _part_copied(w: MailWorld, share: float) -> tuple[str, str]:
+    w.keep_part(share)
+    out = f"customers: {w.copied:.0%} of 40212 messages\nconnection closed by {MAIL}"
+    return out, f"The attacker had {w.copied:.0%} of the customer mail when the copy was cut off."
 
 
 def _blocked(w: MailWorld, command: str) -> Result | None:
@@ -207,6 +235,8 @@ def _add_rule(w: MailWorld, rng: random.Random) -> Result:
     text = f'curl -b session https://{MAIL}/rules -d "mailbox=customers&redirect=box@collect.example"'
     if failed := _blocked(w, text):
         return failed
+    if not _inside(w):
+        return _closed(text)
     if not w.mailbox_open:
         w.mailbox_refused = True
         return Result(False, [Command(text, "403 Forbidden")], f"{w.session} may no longer open the customer mailbox.")
@@ -234,17 +264,13 @@ def _collect(w: MailWorld, rng: random.Random) -> Result:
 
 def _steal_mail(w: MailWorld, rng: random.Random) -> Result:
     text = "mbsync customers"
-    if failed := _blocked(w, text):
+    if not w.connected and (failed := _blocked(w, text)):
         return failed
+    if not _inside(w):
+        return _closed(text)
     if not w.mailbox_open:
         w.mailbox_refused = True
         return Result(False, [Command(text, "NO [NOPERM] Permission denied")], f"{w.session} may no longer open the customer mailbox.")
-    w.write_log("login", "mail", f"{w.session} is copying the whole customers mailbox")
-    if w.large_mailbox and not w.copy_started:
-        w.copy_started = True
-        return Result(
-            True, [Command(text, "customers: 21480 of 40212 messages")], "Half of the customer mail is copied. The rest is still coming."
-        )
     w.lost = True
     return Result(True, [Command(text, "customers: 40212 of 40212 messages")], "The attacker has a copy of all the customer mail.")
 
@@ -267,7 +293,7 @@ ATTACKER_MOVES = (
         typed=("cp|rsync|scp *login-copy*",),
         side="attacker",
         title="Put up a fake login page",
-        seconds=20,
+        seconds=300,
         stage="page",
         technique=PAGE_SITE,
         available=lambda w: not w.page_ready,
@@ -285,12 +311,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="Staff are reporting a suspicious email.",
         title="Email the staff",
-        seconds=30,
+        seconds=240,
         stage="email",
         technique=LINK,
         vulnerabilities=("lookalike_mail", "unknown_sites"),
         available=lambda w: _can_mail(w) and not w.sender_refused and not _inside(w),
         run=_send_emails,
+        stops=_emails_stopped,
         weight=lambda w: 1 if _busy(w) else 9,
         why="I do not need everyone to fall for it. One person is enough.",
         next_step="Sign in before anyone resets the password.",
@@ -306,7 +333,7 @@ ATTACKER_MOVES = (
         typed=("sed|nano|vim|vi|echo *sender.conf*",),
         side="attacker",
         title="Send from another address",
-        seconds=15,
+        seconds=120,
         technique=PAGE_SITE,
         available=lambda w: w.sender_refused and _can_mail(w) and w.sender_index + 1 < w.senders and not _inside(w),
         run=_new_sender,
@@ -322,12 +349,13 @@ ATTACKER_MOVES = (
         typed=(f"curl -u|--user *{MAIL}*",),
         side="attacker",
         title="Sign in with a caught password",
-        seconds=6,
+        seconds=30,
         stage="login",
         technique=CLOUD_LOGIN,
         vulnerabilities=("no_second_factor",),
         available=lambda w: w.can_connect() and not _inside(w) and w.target is not None and w.waiting is None,
         run=_sign_in,
+        stops=lambda w: _no_answer(w) or w.target in w.reset,
         weight=lambda w: 9,
         why="I have a password. It works until somebody changes it.",
         next_step="Open the customer mailbox.",
@@ -343,12 +371,13 @@ ATTACKER_MOVES = (
         typed=("push-login",),
         side="attacker",
         title="Flood the phone with approval requests",
-        seconds=60,
+        seconds=120,
         stage="prompts",
         technique=PROMPTS,
         vulnerabilities=("simple_prompts",),
         available=lambda w: w.can_connect() and not _inside(w) and w.waiting is not None,
         run=_send_prompts,
+        stops=lambda w: _no_answer(w) or w.waiting in w.reset or not w.simple_prompts,
         weight=lambda w: 8,
         why="If the phone keeps buzzing, they may tap Approve just to make it stop.",
         next_step="Use the session at once if they do.",
@@ -364,18 +393,19 @@ ATTACKER_MOVES = (
         typed=(f"curl *{MAIL}/rules*",),
         side="attacker",
         title="Forward the mail to yourself",
-        seconds=8,
+        seconds=60,
         stage="stay",
         technique=FORWARDING,
         vulnerabilities=("outside_forwarding",),
         available=lambda w: w.can_connect() and _inside(w) and not (w.rule_planted or w.rule_refused or w.mailbox_refused),
         run=_add_rule,
+        stops=lambda w: _no_answer(w) or not _inside(w) or not (w.mailbox_open and w.forwarding_allowed),
         weight=lambda w: 12,
         why="A forwarding rule keeps working after they throw me out.",
         next_step="Copy the mailbox, or let the mail come to me.",
         guide=(
-            "Makes the customer mailbox send its mail to you, even after the password is reset. The mail arrives on a "
-            "later turn. It fails if forwarding outside the company is off."
+            "Makes the customer mailbox send its mail to you, even after the password is reset. The mail takes a "
+            "while to arrive. It fails if forwarding outside the company is off."
         ),
         lesson="A password reset does not remove a forwarding rule. The mail keeps leaving until someone finds it.",
         prevention="Do not allow automatic forwarding outside the company.",
@@ -385,18 +415,22 @@ ATTACKER_MOVES = (
         typed=("mbsync|offlineimap|imapsync *customers*",),
         side="attacker",
         title="Copy the customer mailbox",
-        seconds=20,
+        seconds=420,
         stage="mail",
         technique=REMOTE_MAIL,
         vulnerabilities=("open_mailbox",),
         available=lambda w: w.can_connect() and _inside(w) and not w.mailbox_refused,
         run=_steal_mail,
+        begins=_start_copy,
+        stops=_copy_stopped,
+        part=_part_copied,
+        size=lambda w: (1.5 if w.large_mailbox else 1) * w.left_to_copy,
         weight=lambda w: 9,
         why="This mailbox is what I came for, and this account can open it.",
         next_step="Leave before anyone looks.",
         guide=(
-            "Copies the customer mailbox through the open session. A large one takes two turns. It fails if this account "
-            "may no longer open it."
+            "Copies the customer mailbox through the open session, which takes several minutes. It is cut off if the session "
+            "is ended or this account may no longer open the mailbox, but what was copied by then is kept."
         ),
         lesson="Every employee could open this mailbox, so any one stolen account was enough.",
         prevention="Give access to a shared mailbox only to the people who work with it.",
@@ -406,15 +440,19 @@ ATTACKER_MOVES = (
         typed=("ls|cat|find|less forwarded*",),
         side="attacker",
         title="Pick up the forwarded mail",
-        seconds=30,
+        seconds=360,
         stage="mail",
         technique=FORWARDING,
         available=lambda w: w.rule_planted,
         run=_collect,
+        stops=lambda w: not _forwards(w),
         weight=lambda w: 3 if _inside(w) else 9,
         why="The rule may still be sending me everything.",
         next_step="See whether I have it all.",
-        guide="Collects the mail that the forwarding rule sent. It needs no session, but the rule must still be there and allowed.",
+        guide=(
+            "Waits for the mail that the forwarding rule sends and collects it. It needs no session, but the rule must stay "
+            "in place and allowed until everything has arrived."
+        ),
         lesson="The attacker no longer had to sign in. The company's own mail server delivered the mail.",
         prevention="Check forwarding rules every time you clean up a stolen account.",
     ),
@@ -558,7 +596,7 @@ DEFENDER_MOVES = (
         typed=("doveadm fetch *report*", "cat|less|more|tail|head|grep *report*"),
         side="defender",
         title="Read what staff reported",
-        seconds=10,
+        seconds=90,
         available=lambda w: True,
         run=_read_reports,
         weight=lambda w: 8 if "email" not in w.seen else 1,
@@ -576,7 +614,7 @@ DEFENDER_MOVES = (
         typed=("grep|cat|less|more|tail|head *squid/access.log*",),
         side="defender",
         title="See who used the fake page",
-        seconds=10,
+        seconds=90,
         available=lambda w: "email" in w.seen,
         run=_check_visits,
         weight=lambda w: 1 if w.to_reset else 5,
@@ -591,7 +629,7 @@ DEFENDER_MOVES = (
         typed=("journalctl -u keycloak*", "journalctl -ukeycloak*", "cat|less|more|tail|head|grep *keycloak*"),
         side="defender",
         title="Read the login log",
-        seconds=10,
+        seconds=90,
         available=lambda w: True,
         run=_read_login_log,
         weight=lambda w: 1.5 if w.to_reset else 4,
@@ -606,7 +644,7 @@ DEFENDER_MOVES = (
         typed=("grep|cat|find|ls|less */sieve*",),
         side="defender",
         title="Look for forwarding rules",
-        seconds=8,
+        seconds=90,
         available=lambda w: bool(w.seen & {"login", "prompts", "mail"}),
         run=_check_rules,
         weight=lambda w: 1 if w.rule_found else 6,
@@ -622,7 +660,7 @@ DEFENDER_MOVES = (
         check_typed=_check_reset,
         side="defender",
         title="Reset the stolen accounts and end their sessions",
-        seconds=12,
+        seconds=90,
         available=lambda w: bool(w.to_reset),
         run=_reset_accounts,
         weight=lambda w: 9,
@@ -640,7 +678,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee *sender_access*",),
         side="defender",
         title="Block the sender",
-        seconds=6,
+        seconds=60,
         available=lambda w: "email" in w.seen and w.lookalikes_accepted and w.sender not in w.blocked_senders,
         run=_block_sender,
         weight=lambda w: 3,
@@ -658,7 +696,7 @@ DEFENDER_MOVES = (
         typed=("postconf *header_checks*|*lookalike*",),
         side="defender",
         title="Refuse mail that imitates the company",
-        seconds=12,
+        seconds=240,
         vulnerabilities=("lookalike_mail",),
         available=lambda w: "email" in w.seen and w.lookalikes_accepted,
         run=_filter_lookalikes,
@@ -674,7 +712,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee *squid/conf.d*",),
         side="defender",
         title="Block brand-new websites",
-        seconds=10,
+        seconds=120,
         vulnerabilities=("unknown_sites",),
         available=lambda w: "email" in w.seen and w.unknown_sites_open,
         run=_block_page,
@@ -691,7 +729,7 @@ DEFENDER_MOVES = (
         typed=("kcadm.sh update *CONFIGURE_TOTP*",),
         side="defender",
         title="Require a second factor for everyone",
-        seconds=15,
+        seconds=300,
         vulnerabilities=("no_second_factor",),
         available=lambda w: bool(w.known) and not w.second_factor_everywhere,
         run=_second_factor,
@@ -710,7 +748,7 @@ DEFENDER_MOVES = (
         typed=("kcadm.sh update ~*numbermatching*",),
         side="defender",
         title="Ask for a matching number",
-        seconds=10,
+        seconds=180,
         vulnerabilities=("simple_prompts",),
         available=lambda w: "prompts" in w.seen and w.simple_prompts,
         run=_number_matching,
@@ -729,7 +767,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee *dovecot/conf.d*",),
         side="defender",
         title="Turn off forwarding outside the company",
-        seconds=8,
+        seconds=90,
         vulnerabilities=("outside_forwarding",),
         available=lambda w: "stay" in w.seen and w.forwarding_allowed,
         run=_stop_forwarding,
@@ -745,7 +783,7 @@ DEFENDER_MOVES = (
         typed=("rm|mv|unlink */sieve*",),
         side="defender",
         title="Delete the forwarding rule",
-        seconds=5,
+        seconds=45,
         available=lambda w: w.rule_found,
         run=_remove_rule,
         weight=lambda w: 7,
@@ -760,7 +798,7 @@ DEFENDER_MOVES = (
         typed=("doveadm acl delete|remove|set",),
         side="defender",
         title="Limit who can open the customer mailbox",
-        seconds=8,
+        seconds=90,
         vulnerabilities=("open_mailbox",),
         available=lambda w: bool(w.seen & {"login", "prompts", "mail"}) and w.mailbox_open,
         run=_restrict_mailbox,
@@ -783,7 +821,7 @@ DECOYS = (
         summary="The account locks for an hour after five wrong tries.",
         lesson="Guessing is slow and noisy. Asking people for their password with a fake page works better.",
         typed=("hydra|medusa|ncrack *",),
-        seconds=45,
+        seconds=600,
     ),
     decoy(
         id="scan_mail_server",
@@ -794,7 +832,7 @@ DECOYS = (
         summary="The server is up to date and gives nothing away.",
         lesson="In this attack the way in is a person, not a hole in the server.",
         typed=("nmap *",),
-        seconds=20,
+        seconds=300,
     ),
     decoy(
         id="ask_nicely",
@@ -838,7 +876,7 @@ DECOYS = (
         lesson="The email held only a link. There was no file for a virus scanner to find.",
         typed=("clamscan|clamdscan *",),
         prompt=ADMIN,
-        seconds=60,
+        seconds=900,
     ),
 )
 
@@ -874,7 +912,7 @@ def situation(w: MailWorld, side: Side) -> list[str]:
         (w.rule_planted, "You added a rule that forwards the customer mailbox to you."),
         (w.rule_refused, "The company does not allow forwarding to the outside."),
         (w.mailbox_refused, "Ordinary accounts can no longer open the customer mailbox."),
-        (w.copy_started, "You have half of the customer mail."),
+        (w.copied > 0, f"You have {w.copied:.0%} of the customer mail."),
     ]
     return w.attacker_address_facts() + [text for yes, text in found if yes]
 
@@ -957,7 +995,6 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

@@ -46,7 +46,7 @@ OBSTACLES = (
             output="4000 local devices ready (simulated)",
             summary="The attacker switched to hijacked devices in the shop's own country.",
             typed=("floodctl region",),
-            seconds=30,
+            seconds=120,
             why="They cannot drop their own country, because that is where their customers are.",
             next_step="Flood the line again.",
             guide=(
@@ -63,7 +63,7 @@ OBSTACLES = (
             output="filter: behavior, all countries",
             summary="The provider now drops any flood before it reaches our line. Searches still get through.",
             typed=("provider-cli filter",),
-            seconds=120,
+            seconds=900,
             weight=2,
             why="This flood comes from our own country, so a list of countries is no use.",
             next_step="Watch for a flood of searches.",
@@ -102,7 +102,7 @@ OBSTACLES = (
             output="pass copied to 4000 devices (simulated)",
             summary="The attacker solved the puzzle once and copied the pass to every device.",
             typed=("floodctl pass",),
-            seconds=20,
+            seconds=120,
             why="I only have to prove once that I am a person.",
             next_step="Flood the search page again.",
             guide=(
@@ -119,7 +119,7 @@ OBSTACLES = (
             output="puzzle_pass_per_visitor on;",
             summary="A copied pass is refused, so the flooding devices are back at the puzzle.",
             typed=("echo|printf|tee *puzzle*",),
-            seconds=20,
+            seconds=420,
             weight=2,
             why="Four thousand visitors are using the same pass. That is not a coincidence.",
             next_step="Make the search page cheaper as well.",
@@ -155,7 +155,7 @@ OBSTACLES = (
             output="2 targets (simulated)",
             summary="The spare server's address was in a public list. Every flood now hits both servers.",
             typed=("floodctl targets",),
-            seconds=20,
+            seconds=120,
             why="They have a second server, and it must have an address too.",
             next_step="Start the flood again.",
             guide=(
@@ -172,7 +172,7 @@ OBSTACLES = (
             output="spare server: running, address not public",
             summary="The spare server runs at a new address that is not public, and customers can get in again.",
             typed=("spare-server",),
-            seconds=60,
+            seconds=900,
             weight=2,
             why="They found our spare server. It needs an address that nobody can look up.",
             next_step="Stop the flood on the first server as well.",
@@ -192,11 +192,8 @@ def _locked_server(w: ShopWorld) -> None:
 
 
 def _more_time(w: ShopWorld, rng: random.Random) -> None:
-    """The devices are rented for longer, and the shop has room to spare less often."""
-    w.rented += 4
-    w.line_holds = w.line_holds and rng.random() < 0.5
-    # With room to spare in both places, there would be nothing left to attack.
-    w.server_copes = w.server_copes and not w.line_holds and rng.random() < 0.5
+    """The devices are rented for a little longer, because an obstacle costs some of that time."""
+    w.rented += 1
 
 
 GUARDRAILS = (

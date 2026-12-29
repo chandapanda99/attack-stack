@@ -16,9 +16,9 @@ TARGET = "198.51.100.60"
 SITE = "https://shop.plover.example"
 SCRUBBER = "198.18.0.0/24"
 ADMIN = "admin@shop01:~$"
-# The attacker wins when the shop has been down for this many of their turns in a row.
-LONG_ENOUGH = 4
+# A flood goes on in stretches of this many minutes. The attacker wins when the shop stays down for so many in a row.
 MINUTES = 10
+LONG_ENOUGH = 3
 
 SCAN = Technique("T1595", "Active Scanning", "Reconnaissance")
 BOTNET = Technique("T1583.005", "Botnet", "Resource Development")
@@ -31,6 +31,8 @@ NAMES = {"network": "line", "pages": "search page", "origin": "server's own addr
 
 @dataclass
 class ShopWorld(NetWorld):
+    harm_shows = True
+
     # The shop
     filtering: bool = False
     limits: bool = False
@@ -43,10 +45,10 @@ class ShopWorld(NetWorld):
     line_holds: bool = False
     # A server with room to spare: even the slow page keeps up.
     server_copes: bool = False
-    # What is running, and how long the shop has been down without a break
+    # What is running, and for how many stretches the shop has been down without a break
     flood: str | None = None
     down_for: int = 0
-    # What the attacker has learned. The botnet is rented for a number of turns.
+    # What the attacker has learned. The botnet is rented for a number of stretches.
     bots_ready: bool = False
     rented: int = 6
     spare_bots: int = 1
@@ -105,23 +107,22 @@ def _rent_bots(w: ShopWorld, rng: random.Random) -> Result:
 
 
 def _flood(w: ShopWorld, kind: str, text: str) -> Result:
+    """Start a flood. It then runs by itself, until the shop finds an answer or the rented time is over."""
+    if not w.damage_left:
+        w.down_for = 0
     w.flood = kind
-    w.rented -= 1
     source = "4000 addresses"
     if kind == "pages":
         w.write_log("web", "pages", f"9100 searches a second from {source}", address=False)
     else:
         w.write_log("line", "origin" if kind == "origin" else "flood", f"flood of incoming traffic from {source}", address=False)
     if w.works(kind):
-        w.down_for += 1
-        out = f"target: no answer for {w.down_for * MINUTES} minutes"
-        if w.asset_lost:
-            return Result(
-                True,
-                [Command(text, out)],
-                f"The shop has been down for {w.down_for * MINUTES} minutes without a break. Customers have gone elsewhere.",
-            )
-        return Result(True, [Command(text, out)], f"The flood on the {NAMES[kind]} works. Customers cannot open the shop.")
+        summary = f"The flood on the {NAMES[kind]} works. Customers cannot open the shop."
+        return Result(True, [Command(text, "target: no answer")], summary)
+    return _flood_fails(w, kind, text)
+
+
+def _flood_fails(w: ShopWorld, kind: str, text: str) -> Result:
     w.down_for = 0
     w.flood = None
     if kind in w.stopped:
@@ -174,7 +175,15 @@ def _flood_origin(w: ShopWorld, rng: random.Random) -> Result:
 
 
 def _keep_going(w: ShopWorld, rng: random.Random) -> Result:
-    return _flood(w, w.flood, "floodctl continue")
+    text = "floodctl continue"
+    w.rented -= 1
+    if not w.works(w.flood):
+        return _flood_fails(w, w.flood, text)
+    w.down_for += 1
+    minutes = w.down_for * MINUTES
+    summary = f"The shop has been down for {minutes} minutes without a break."
+    summary += " Customers have gone elsewhere." if w.asset_lost else " Customers cannot open it."
+    return Result(True, [Command(text, f"target: no answer for {minutes} minutes")], summary)
 
 
 def _find_origin(w: ShopWorld, rng: random.Random) -> Result:
@@ -206,7 +215,7 @@ ATTACKER_MOVES = (
         typed=("curl|wget *plover.example*",),
         side="attacker",
         title="Look for a slow page",
-        seconds=15,
+        seconds=60,
         stage="look",
         technique=SCAN,
         available=lambda w: not w.slow_page_found and not (w.bots_ready and w.rented == 0),
@@ -223,7 +232,7 @@ ATTACKER_MOVES = (
         typed=("floodctl rent",),
         side="attacker",
         title="Rent hijacked devices",
-        seconds=30,
+        seconds=300,
         stage="bots",
         technique=BOTNET,
         available=lambda w: not w.bots_ready,
@@ -241,12 +250,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The traffic monitor shows far more traffic than usual.",
         title="Flood the shop's line",
-        seconds=600,
+        seconds=60,
         stage="flood",
         technique=NETWORK_FLOOD,
         vulnerabilities=("no_filtering",),
         available=lambda w: _ready(w) and w.flood != "network" and not w.line_refused,
         run=_flood_line,
+        stops=lambda w: not w.works("network"),
         weight=lambda w: 1 if w.flood else 6,
         why="If their line is full, no customer gets through.",
         next_step=f"Keep it up for {LONG_ENOUGH * MINUTES} minutes.",
@@ -263,12 +273,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The traffic monitor shows far more traffic than usual.",
         title="Flood the slow page",
-        seconds=600,
+        seconds=60,
         stage="pages",
         technique=PAGE_FLOOD,
         vulnerabilities=("slow_search", "no_limits"),
         available=lambda w: _ready(w) and w.slow_page_found and w.flood != "pages" and not (w.pages_refused or w.bots_refused),
         run=_flood_pages,
+        stops=lambda w: not w.works("pages"),
         weight=lambda w: 1 if w.flood else 6,
         why="Each search costs their server three seconds. A few thousand at once will bury it.",
         next_step=f"Keep it up for {LONG_ENOUGH * MINUTES} minutes.",
@@ -283,15 +294,20 @@ ATTACKER_MOVES = (
         id="keep_going",
         typed=("floodctl continue",),
         side="attacker",
-        title="Keep the flood going",
+        title=f"Keep the flood going for {MINUTES} minutes",
         seconds=600,
         technique=NETWORK_FLOOD,
         available=lambda w: _ready(w) and w.flood is not None,
         run=_keep_going,
+        steady=True,
+        stops=lambda w: w.flood is None or not w.works(w.flood),
         weight=lambda w: 9,
         why="A short outage is a nuisance. A long one costs them real money.",
         next_step="Change the method if they find an answer.",
-        guide="Continues the flood that is running. It fails if the shop has found an answer to it since your last turn.",
+        guide=(
+            f"Lets the flood run for {MINUTES} more minutes of your rented time. It is cut off as soon as the shop finds an "
+            "answer to it, and the time then starts again from zero."
+        ),
         lesson="Most of these attacks last only minutes. The damage grows with every minute the site stays down.",
         prevention="Decide in advance who may turn on protection, so that no time is lost.",
     ),
@@ -300,7 +316,7 @@ ATTACKER_MOVES = (
         typed=("dig|host|nslookup *plover.example*",),
         side="attacker",
         title="Find the server behind the filter",
-        seconds=20,
+        seconds=120,
         stage="origin",
         technique=FIND_ORIGIN,
         available=lambda w: _ready(w) and w.filter_met and not w.origin_found,
@@ -317,12 +333,13 @@ ATTACKER_MOVES = (
         typed=("floodctl start *direct*",),
         side="attacker",
         title="Flood the server directly",
-        seconds=600,
+        seconds=60,
         stage="origin",
         technique=NETWORK_FLOOD,
         vulnerabilities=("open_origin",),
         available=lambda w: _ready(w) and w.origin_found and w.flood != "origin" and not w.origin_refused,
         run=_flood_origin,
+        stops=lambda w: not w.works("origin"),
         weight=lambda w: 8,
         why="The filter guards the front door. I will use the back door.",
         next_step=f"Keep it up for {LONG_ENOUGH * MINUTES} minutes.",
@@ -335,7 +352,7 @@ ATTACKER_MOVES = (
         typed=("floodctl swap",),
         side="attacker",
         title="Switch to other devices",
-        seconds=30,
+        seconds=120,
         technique=BOTNET,
         available=lambda w: _ready(w) and w.bots_refused and w.spare_bots > 0 and not w.pages_refused,
         run=_swap_bots,
@@ -359,21 +376,23 @@ def _cmd(text: str, output: str = "") -> Command:
 def _check_line(w: ShopWorld, rng: random.Random) -> Result:
     new = w.read_log("line")
     w.looked_at = "line"
-    out = show_log(new) if new else "rx  38 Mbit/s of 1000 Mbit/s"
+    full = w.damage_left and w.flood != "pages"
+    out = show_log(new) if new else "rx  1000 Mbit/s of 1000 Mbit/s" if full else "rx  38 Mbit/s of 1000 Mbit/s"
     summary = (
         "Thousands of addresses are sending us useless traffic, but our line is wide enough for it."
-        if new and w.line_holds
+        if new and not full and w.line_holds
         else "Our internet line is being filled with useless traffic from thousands of addresses."
-        if new
+        if new or full
         else "The line has plenty of room. If the shop is slow, the cause is somewhere else."
     )
-    return Result(bool(new), [_cmd("vnstat -tr 5", out)], summary)
+    return Result(bool(new) or full, [_cmd("vnstat -tr 5", out)], summary)
 
 
 def _read_web_log(w: ShopWorld, rng: random.Random) -> Result:
     new = w.read_log("web")
     w.looked_at = "web"
-    flooded = any(e.stage == "pages" for e in new)
+    running = w.damage_left and w.flood == "pages"
+    flooded = running or any(e.stage == "pages" for e in new)
     if not flooded:
         # One slow search is something any customer could cause.
         w.seen.discard("look")
@@ -448,7 +467,7 @@ DEFENDER_MOVES = (
         typed=("vnstat|iftop|nload|bmon", "ip -s link"),
         side="defender",
         title="Check the internet line",
-        seconds=10,
+        seconds=120,
         available=lambda w: True,
         run=_check_line,
         weight=lambda w: _look_weight(w, "line"),
@@ -463,7 +482,7 @@ DEFENDER_MOVES = (
         typed=("tail|cat|less|more|head|grep *nginx/access.log*",),
         side="defender",
         title="Read the web server's log",
-        seconds=10,
+        seconds=120,
         available=lambda w: True,
         run=_read_web_log,
         weight=lambda w: _look_weight(w, "web"),
@@ -478,7 +497,7 @@ DEFENDER_MOVES = (
         typed=("cp *filtered.zone*", "rndc reload"),
         side="defender",
         title="Send traffic through a filtering service",
-        seconds=300,
+        seconds=1080,
         vulnerabilities=("no_filtering",),
         available=lambda w: w.attack_seen and not w.filtering,
         run=_filter,
@@ -497,7 +516,7 @@ DEFENDER_MOVES = (
         typed=("ufw allow from 198.18.*", "ufw deny 443*"),
         side="defender",
         title="Accept only filtered traffic",
-        seconds=20,
+        seconds=300,
         vulnerabilities=("open_origin",),
         available=lambda w: w.filtering and w.origin_open,
         run=_lock_origin,
@@ -513,7 +532,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee *limits.conf*", "echo|printf|tee *limit_req*"),
         side="defender",
         title="Limit requests per visitor",
-        seconds=20,
+        seconds=840,
         vulnerabilities=("no_limits",),
         available=lambda w: "pages" in w.seen and not w.limits,
         run=_limit,
@@ -529,7 +548,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee *cache.conf*", "echo|printf|tee *proxy_cache*"),
         side="defender",
         title="Answer searches from memory",
-        seconds=25,
+        seconds=900,
         vulnerabilities=("slow_search",),
         available=lambda w: "pages" in w.seen and not w.search_cached,
         run=_cache,
@@ -548,7 +567,7 @@ DEFENDER_MOVES = (
         typed=("ipset restore|add", "ufw deny|reject from", "iptables|nft DROP|REJECT|drop|reject"),
         side="defender",
         title="Block the worst visitors",
-        seconds=15,
+        seconds=420,
         available=lambda w: "pages" in w.seen and not (w.bots_blocked or w.limits),
         run=_block_bots,
         weight=lambda w: 4,
@@ -583,7 +602,7 @@ DECOYS = (
         summary="Only the shop itself answers.",
         lesson="This attack does not need a way in. It only has to keep others out.",
         typed=("nmap *",),
-        seconds=20,
+        seconds=300,
     ),
     decoy(
         id="demand_money",
@@ -605,7 +624,7 @@ DECOYS = (
         lesson="The server is not broken. It is overloaded, and a restart does not make the crowd smaller.",
         typed=("systemctl|service restart *", "reboot"),
         prompt=ADMIN,
-        seconds=30,
+        seconds=60,
     ),
     decoy(
         id="change_passwords",
@@ -632,10 +651,14 @@ DECOYS = (
 )
 
 
+def _down(w: ShopWorld) -> str:
+    return f"It has been down for more than {w.down_for * MINUTES} minutes." if w.down_for else "It went down only minutes ago."
+
+
 def situation(w: ShopWorld, side: Side) -> list[str]:
     if side == "defender":
         found = [
-            (w.damage_left, f"Customers say the shop does not open. It has been down for {w.down_for * MINUTES} minutes."),
+            (w.damage_left, "Customers say the shop does not open. " + _down(w)),
             ("flood" in w.seen, "Thousands of addresses have flooded our internet line."),
             ("origin" in w.seen, "Someone sends traffic straight to our server, past the filtering service."),
             ("pages" in w.seen, "Thousands of devices have flooded the search page."),
@@ -651,7 +674,7 @@ def situation(w: ShopWorld, side: Side) -> list[str]:
         (w.slow_page_found, "The search page takes three seconds to answer."),
         (
             w.flood is not None,
-            f"You are flooding the {NAMES.get(w.flood or '', '')}. The shop has been down for {w.down_for * MINUTES} minutes.",
+            f"You are flooding the {NAMES.get(w.flood or '', '')}. " + _down(w),
         ),
         (w.line_refused and w.filter_met, "A filtering service now stands in front of the shop."),
         (w.line_refused and not w.filter_met, "The shop's line is too wide for you to fill."),
@@ -683,7 +706,8 @@ SCENARIO = Scenario(
     defender_goal="Find out what kind of flood it is, stop it and keep the shop open for customers.",
     attacker_brief=(
         f"Your target is an online shop at {SITE}, address {TARGET}. You can rent hijacked devices for about an hour "
-        f"with floodctl. Each turn of flooding is {MINUTES} minutes, and the shop must stay down for {LONG_ENOUGH} of them in a row."
+        f"with floodctl. Once started, a flood runs by itself, and you decide every {MINUTES} minutes how to go on. The shop must "
+        f"stay down for {LONG_ENOUGH * MINUTES} minutes without a break."
     ),
     defender_brief=(
         f"You look after shop01, the server of an online shop at {TARGET}. Its web server is nginx, and all visitors reach it "
@@ -730,7 +754,6 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

@@ -1,11 +1,15 @@
-import { h } from "./dom.js";
+import { duration, h } from "./dom.js";
 import { RULES } from "./players.js";
 
 /** The kind of attack, its standard name and the weaknesses involved. */
 export function turnFacts(turn, run) {
   const names = new Map(run.state.vulnerabilities.map((v) => [v.id, v.name]));
   const list = (ids) => ids.map((id) => names.get(id)).join(", ");
-  const facts = [["Result", turn.worked ? "Worked" : turn.side === "attacker" ? "Failed" : "Nothing found"]];
+  const failed = turn.side === "attacker" ? "Failed" : "Nothing found";
+  const facts = [
+    ["Result", turn.worked ? "Worked" : turn.cut ? "Cut off before it was done" : failed],
+    ["When", when(turn)],
+  ];
   if (turn.technique) {
     const { id, name, kind, url } = turn.technique;
     facts.push(["Kind of attack", kind]);
@@ -22,6 +26,11 @@ export function turnFacts(turn, run) {
     { class: "facts" },
     facts.map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value))),
   );
+}
+
+/** When a move began and ended. */
+export function when(turn) {
+  return `${duration(turn.start)} to ${duration(turn.clock)}`;
 }
 
 export function explanationParts(turn, { explanation, written_by, fallback }) {

@@ -5,10 +5,10 @@ from __future__ import annotations
 import random
 from collections.abc import Mapping
 
-from ..engine.scenario import Technique
+from ..engine.scenario import Result, Technique
 from ..engine.variation import Action, Guardrail, Obstacle
 from ..scenarios.common import PROXY
-from ..scenarios.leaked_cloud_key import BUCKET, OWNER, ROGUE, STORAGE_DATA, CloudWorld
+from ..scenarios.leaked_cloud_key import BUCKET, OWNER, ROGUE, STORAGE_DATA, CloudWorld, dead
 from .kit import Setting, Variation, Word
 
 MORE_RIGHTS = Technique("T1098.003", "Additional Cloud Roles", "Privilege Escalation")
@@ -22,6 +22,16 @@ def _account_works(w: CloudWorld) -> bool:
     if w.using == ROGUE:
         return w.rogue_exists
     return w.using == OWNER and w.key_active and not w.quarantined and w.wide_rights
+
+
+def _send(w: CloudWorld, text: str) -> tuple[str, Result | None]:
+    """The cloud refuses whoever uses an account that no longer works."""
+    return text, dead(w, text)
+
+
+def _drop_added_rights(w: CloudWorld) -> None:
+    if "self_service" in w.obstacles.beaten:
+        w.wide_rights = False
 
 
 def _can_reach_files(w: CloudWorld, move: str) -> bool:
@@ -50,12 +60,12 @@ OBSTACLES = (
         fixed="The key works only from our own build machine.",
         around=Action(
             id="rent_builder",
+            seconds=300,
             title="Rent a machine at the build service",
             command="buildhost run --shell",
             output="machine ready (simulated)",
             summary="The attacker now works from the build service, so the cloud accepts the address.",
             typed=("buildhost",),
-            seconds=20,
             why="They trust the build service. Anyone with an email address can get a machine there.",
             next_step="Test the key from here.",
             guide=(
@@ -67,6 +77,7 @@ OBSTACLES = (
         ),
         fix=Action(
             id="own_builder_only",
+            seconds=240,
             title="Accept the key from our own machine only",
             command=f"aws iam put-user-permissions-boundary --user-name {OWNER} --permissions-boundary own-builds-only",
             output="",
@@ -93,6 +104,8 @@ OBSTACLES = (
         refusal="This account may not list the storage.",
         applies=lambda w, move: w.using == OWNER and _account_works(w),
         ready=_signed_in,
+        send=_send,
+        close=_drop_added_rights,
         trace=lambda w: w.write_log("trail", "look", f"ListBuckets by {OWNER}: AccessDenied"),
         technique=MORE_RIGHTS,
         weakness="Accounts can raise their own rights",
@@ -103,12 +116,12 @@ OBSTACLES = (
         fixed="No account can change its own rights.",
         around=Action(
             id="raise_rights",
+            seconds=120,
             title="Give the account more rights",
             command=f"aws iam attach-user-policy --user-name {OWNER} --policy-arn arn:aws:iam::aws:policy/AmazonS3FullAccess",
             output="",
             summary="The account was allowed to change its own rights, so it can now open all storage.",
             typed=("aws iam attach-user-policy",),
-            seconds=6,
             why="I may not look at the storage, but maybe I may change what I am allowed to do.",
             next_step="List the storage again.",
             guide=(
@@ -120,6 +133,7 @@ OBSTACLES = (
         ),
         fix=Action(
             id="stop_self_service",
+            seconds=300,
             title="Stop accounts from raising their own rights",
             command="aws organizations attach-policy --policy-id no-self-service --target-id 111122223333",
             output="",
@@ -146,6 +160,7 @@ OBSTACLES = (
         refusal="The files are encrypted, and this account may not use the key for them.",
         applies=_can_reach_files,
         ready=lambda w: _signed_in(w) and w.storage_found,
+        send=_send,
         trace=lambda w: w.write_log("trail", "copy", f"Decrypt by {w.using}: AccessDenied"),
         technique=MORE_RIGHTS,
         weakness="File key can be shared by anyone",
@@ -156,12 +171,12 @@ OBSTACLES = (
         fixed="Only administrators decide who may use the key for the files.",
         around=Action(
             id="grant_file_key",
+            seconds=180,
             title="Allow yourself to use the file key",
             command="aws kms create-grant --key-id files --operations Decrypt --grantee-principal self",
             output='"GrantId": "simulated"',
             summary="The cloud let the attacker add themselves to the list of accounts that may open the files.",
             typed=("aws kms create-grant",),
-            seconds=8,
             why="The files are locked, but the lock lets anyone copy the key.",
             next_step="Copy the files again.",
             guide=(
@@ -173,6 +188,7 @@ OBSTACLES = (
         ),
         fix=Action(
             id="protect_file_key",
+            seconds=240,
             title="Limit who may use the file key",
             command="aws kms put-key-policy --key-id files --policy file://admins-only.json",
             output="",
@@ -199,6 +215,7 @@ OBSTACLES = (
         refusal="The storage does not allow files to be copied outside the company.",
         applies=_can_reach_files,
         ready=lambda w: _signed_in(w) and w.storage_found,
+        send=_send,
         trace=lambda w: w.write_log("trail", "copy", f"CopyObject by {w.using}: AccessDenied"),
         technique=STORAGE_DATA,
         weakness="Share links get around the rule",
@@ -209,12 +226,12 @@ OBSTACLES = (
         fixed="Share links for the customer files are off.",
         around=Action(
             id="make_link",
+            seconds=120,
             title="Make a share link",
             command=f"aws s3 presign s3://{BUCKET} --expires-in 3600",
             output="https://storage.example/share/simulated",
             summary="The storage made a link that opens the files from anywhere for an hour.",
             typed=("aws s3 presign",),
-            seconds=5,
             why="They blocked copying, but people still need to share files somehow.",
             next_step="Download everything through links.",
             guide=(
@@ -226,6 +243,7 @@ OBSTACLES = (
         ),
         fix=Action(
             id="stop_links",
+            seconds=180,
             title="Turn off share links",
             command=f"aws s3api put-public-access-block --bucket {BUCKET} --public-access-block-configuration file://no-links.json",
             output="",
@@ -276,7 +294,6 @@ def names(words: Mapping[str, str], rng: random.Random) -> dict[str, str]:
         OWNER: rng.choice(("deploy-bot", "release-bot", "publish-bot", "build-bot")),
         ROGUE: rng.choice(("backup-svc", "metrics-svc", "sync-svc", "health-svc")),
         "64.2": f"{size / 10}",
-        "31.0": f"{size // 2 / 10}",
     }
 
 

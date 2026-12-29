@@ -8,15 +8,15 @@ from collections.abc import Mapping
 from ..engine.scenario import Result, Technique
 from ..engine.variation import Action, Guardrail, Obstacle
 from ..scenarios.common import PROXY
-from ..scenarios.phishing import MAIL, REMOTE_MAIL, STAFF, MailWorld, _blocked, _can_mail, _forwards, _inside
+from ..scenarios.phishing import MAIL, REMOTE_MAIL, STAFF, MailWorld, _blocked, _can_mail, _closed, _forwards, _inside
 from .kit import Setting, Variation, Word
 
 HIDE_FROM_SCANNER = Technique("T1497", "Virtualization/Sandbox Evasion", "Defense Evasion")
 PRETEND = Technique("T1036", "Masquerading", "Defense Evasion")
 
 
-def _from_outside(w: MailWorld, text: str) -> tuple[str, Result | None]:
-    return text, _blocked(w, text)
+def _in_session(w: MailWorld, text: str) -> tuple[str, Result | None]:
+    return text, _blocked(w, text) or (None if _inside(w) else _closed(text))
 
 
 def _refused_place(w: MailWorld) -> None:
@@ -49,7 +49,7 @@ OBSTACLES = (
             output="",
             summary="Visitors now see a harmless question first. The scanner does not answer it, so it never sees the login page.",
             typed=("cp *question*",),
-            seconds=15,
+            seconds=180,
             why="The scanner is a program. It looks at the first page and goes away.",
             next_step="Send the emails again.",
             guide=(
@@ -66,6 +66,7 @@ OBSTACLES = (
             output="Pages that cannot be checked: hold",
             summary="Mail with a link that the scanner cannot check now waits for an administrator. Caught passwords still work.",
             typed=("link-scanner *hold*",),
+            seconds=90,
             weight=3,
             why="If our scanner cannot see the page, our staff should not either.",
             next_step="Reset whoever already fell for it.",
@@ -103,7 +104,7 @@ OBSTACLES = (
             output="relay ready, 4 km from the target (simulated)",
             summary="Through a hijacked home router in the same town, the attacker looks like someone working from home.",
             typed=("nearby-relay",),
-            seconds=20,
+            seconds=120,
             why="They only look at where I am. So I will be somewhere else.",
             next_step="Sign in again with the same password.",
             guide=(
@@ -120,6 +121,7 @@ OBSTACLES = (
             output="",
             summary="A new login needs a device that the company has registered. Open sessions stay open.",
             typed=("kcadm.sh update ~*knowndevices*",),
+            seconds=180,
             weight=3,
             why="An address proves nothing. A laptop that we handed out does.",
             next_step="Reset the stolen accounts and end their sessions.",
@@ -140,9 +142,9 @@ OBSTACLES = (
         before="stay",
         error="403 Forbidden: this mailbox needs a company device",
         refusal="The mailbox opens only on a company device.",
-        applies=lambda w, move: w.reachable(w.address) and w.mailbox_open,
+        applies=lambda w, move: w.reachable(w.address) and _inside(w) and w.mailbox_open,
         ready=lambda w: w.can_connect() and _inside(w),
-        send=_from_outside,
+        send=_in_session,
         technique=PRETEND,
         weakness="Devices are taken at their word",
         detail="The mail server asks a device whether it belongs to the company, and does not check the answer.",
@@ -157,7 +159,7 @@ OBSTACLES = (
             output="200 OK: welcome back, company-laptop",
             summary="The attacker simply claimed to use a company laptop, and the mail server did not check.",
             typed=(f"curl *{MAIL}/device*",),
-            seconds=8,
+            seconds=60,
             why="It asks what device I have. Nobody says I must tell the truth.",
             next_step="Open the customer mailbox.",
             guide=(
@@ -174,6 +176,7 @@ OBSTACLES = (
             output="customers: certificate required",
             summary="The customer mailbox now opens only on devices with a certificate. A forwarding rule would still work.",
             typed=("doveadm devices *",),
+            seconds=180,
             weight=3,
             why="Our server believed a stranger who said they had one of our laptops.",
             next_step="Get the attacker out.",
@@ -193,10 +196,9 @@ OBSTACLES = (
         blocks=("steal_mail",),
         error="NO [LIMIT] Too many messages at once",
         refusal="The mail server stopped the copy, because it was too large.",
-        after_alert=1,
-        applies=lambda w, move: w.reachable(w.address) and w.mailbox_open,
+        applies=lambda w, move: w.reachable(w.address) and _inside(w) and w.mailbox_open,
         ready=lambda w: w.can_connect() and _inside(w),
-        send=_from_outside,
+        send=_in_session,
         technique=REMOTE_MAIL,
         unavoidable=False,
         detour="add_rule",
@@ -213,7 +215,7 @@ OBSTACLES = (
             output="page 1: 50 messages\npage 2: 50 messages",
             summary="Small pages stay under the limit, so nothing stops a program that asks for all of them.",
             typed=(f"curl *{MAIL}/pages*",),
-            seconds=12,
+            seconds=120,
             why="Reading mail is allowed. I will just read all of it.",
             next_step="Let the copy run to the end.",
             guide=(
@@ -230,6 +232,7 @@ OBSTACLES = (
             output="customers: 500 messages per account and day",
             summary="Nobody can read more than 500 customer messages a day, so a full copy would take months.",
             typed=("doveadm limit *",),
+            seconds=90,
             weight=3,
             why="No colleague reads forty thousand messages in a day.",
             next_step="Get the attacker out.",
@@ -289,8 +292,7 @@ def names(words: Mapping[str, str], rng: random.Random) -> dict[str, str]:
         "customers": words["people"],
         "customer": words["person"],
         "sales team": words["team"],
-        "40212": str(total := rng.randrange(20000, 60000)),
-        "21480": str(total * 53 // 100),
+        "40212": str(rng.randrange(20000, 60000)),
         **dict(zip(STAFF, rng.sample(people, len(STAFF)), strict=True)),
     }
 

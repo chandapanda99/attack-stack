@@ -70,7 +70,7 @@ OBSTACLES = (
             output="[INFO] waiting 3 seconds between requests\n[INFO] no request was refused",
             summary="With a pause between them, the requests no longer trigger the limit.",
             typed=(f"sqlmap {SITE}/search* --delay*",),
-            seconds=25,
+            seconds=180,
             why="The limit looks for bursts. If I wait between requests, I look like any other visitor.",
             next_step="Go on reading the database, slowly.",
             guide=(
@@ -87,6 +87,7 @@ OBSTACLES = (
             output="limit_searches 200 per day;",
             summary="Each visitor can make only a limited number of searches in a day. The search box itself is unchanged.",
             typed=("echo|printf|tee *search*limit*", "echo|printf|tee *limit*search*"),
+            seconds=120,
             weight=3,
             why="Someone is sending us odd searches at a steady pace, just below our limit.",
             next_step="Fix the search query.",
@@ -128,7 +129,7 @@ OBSTACLES = (
             output=f"{STAFF}: came to us from Lisbon (simulated)",
             summary="The team page gives away the answer: the town where this person grew up.",
             typed=(f"curl|wget *{TARGET}/team*",),
-            seconds=12,
+            seconds=180,
             why="The question asks for a home town. People tell the internet that all the time.",
             next_step="Sign in and answer the question.",
             guide=(
@@ -145,6 +146,7 @@ OBSTACLES = (
             output="Personal questions are off for 3 accounts.",
             summary="The personal question is gone. Without the phone, nobody new can sign in. Open sessions stay open.",
             typed=("php *staff-login*",),
+            seconds=180,
             weight=5,
             why="Anyone can look up the answers to these questions.",
             next_step="Sign out anyone who is already in.",
@@ -185,7 +187,7 @@ OBSTACLES = (
             output="login_secret = ******** (simulated)",
             summary="An old copy of the website's code can be downloaded, and the secret is written in it.",
             typed=(f"curl|wget *{TARGET}/old*",),
-            seconds=14,
+            seconds=180,
             why="The website has to know this secret, so it is somewhere in its code.",
             next_step="Crack the password with the secret.",
             guide=(
@@ -202,6 +204,7 @@ OBSTACLES = (
             output="New secret in use. 1 public copy removed.",
             summary="The old secret is useless. A password that was already cracked still works until it is reset.",
             typed=("php *replace-secret*",),
+            seconds=120,
             weight=2.5,
             why="Our code, with the secret in it, could be downloaded by anyone.",
             next_step="Reset the staff passwords too.",
@@ -242,7 +245,7 @@ OBSTACLES = (
             output="Request 1 approved.",
             summary="The page accepted an approval from the same person who asked for the export.",
             typed=(f"curl|wget *{TARGET}/admin/approve*",),
-            seconds=6,
+            seconds=30,
             why="It asks for a second person, but maybe nobody checks who that is.",
             next_step="Download the export.",
             guide=(
@@ -259,6 +262,7 @@ OBSTACLES = (
             output="Fast-forward\n approve.php | 5 ++++-",
             summary="Nobody can approve their own export any more, and earlier approvals are cancelled.",
             typed=("git merge|pull|cherry-pick|checkout *second-approver*",),
+            seconds=180,
             weight=6,
             why="One stolen account should not be able to ask for an export and approve it too.",
             next_step="Sign the attacker out.",
@@ -294,14 +298,12 @@ GUARDRAILS = (
         turn_on=_set(errors_shown=False),
         closes="shown_errors",
         never_with=("web_filter",),
-        slows=1,
     ),
     Guardrail(
         id="web_filter",
         label="Web filter",
         idea="A web filter already refuses requests that look like known attacks.",
         turn_on=_set(filter_on=True),
-        slows=1,
     ),
     Guardrail(
         id="office_admin",
@@ -346,7 +348,6 @@ def names(words: Mapping[str, str], rng: random.Random) -> dict[str, str]:
         "/cart": "/help",
         "the shopping cart": "the help pages",
         "4,812": f"{rows:,}",
-        "1,900": f"{rows * 2 // 5:,}",
         "Lisbon": rng.choice(("Lisbon", "Bergen", "Leeds", "Turin", "Ghent")),
     }
 

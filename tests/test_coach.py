@@ -1,9 +1,10 @@
 """Playing a side: choices, typed commands, hints and the review."""
 
 import pytest
+from playing import one_by_one
 
 from attackstack.engine import coach, shell
-from attackstack.engine.game import Decision, Run
+from attackstack.engine.game import Run
 from attackstack.engine.rules import choose
 from attackstack.scenarios import SCENARIOS
 
@@ -71,18 +72,17 @@ def test_trying_moves_out_does_not_touch_the_run():
         coach.hint(run, 2)
         if len(run.turns) < 3:
             coach.rate(run)
-        turn, same = run.play(choose(run)), untouched.play(choose(untouched))
-        assert (turn.move.id, turn.commands, turn.clock) == (same.move.id, same.commands, same.clock)
+        run.play(choose(run))
+        untouched.play(choose(untouched))
+        assert [(t.move.id, t.commands, t.clock) for t in run.turns] == [(t.move.id, t.commands, t.clock) for t in untouched.turns]
 
 
 def defending() -> Run:
     """The attacker is in, and the defender has read the login log."""
     run = Run(SSH, 1, 0)
-    run.alert_turn = 0
-    run.world.attacker.guesses_needed = 2
-    guessing = ("scan", "list_sessions", "guess_password", "list_sessions", "guess_password", "list_sessions")
-    for move in (*guessing, "log_in", "read_ssh_log", "look_for_sudo"):
-        run.play(Decision(move, "", ""))
+    run.world.attacker.guesses_needed = 1
+    one_by_one(run, "scan", "guess_password", "log_in", "read_ssh_log", "look_for_sudo")
+    run.to_move = "defender"
     return run
 
 
@@ -91,9 +91,9 @@ def test_different_commands_with_the_same_effect_make_the_same_move(line):
     run = defending()
     move = coach.interpret(run, line)
     assert move.id == "lock_account"
-    turn = coach.play_typed(run, move, line)
+    turn = one_by_one(run, move.id)
+    coach.show_typed(turn, line)
     assert line in [c.text for c in turn.commands]
-    assert turn.decision.chosen_by == coach.YOU
     shown = "\n".join(c.output for c in turn.commands)
     assert "usermod" not in line or "passwd:" not in shown
 
@@ -116,8 +116,8 @@ def test_other_commands_get_an_answer(line, answer):
 
 def test_a_command_without_a_reason_yet_is_not_a_move():
     run = Run(SSH, 1, 0)
-    run.alert_turn = 0
-    run.play(Decision("scan", "", ""))
+    one_by_one(run, "scan")
+    run.to_move = "defender"
     reply = coach.interpret(run, "sudo passwd -l deploy")
     assert isinstance(reply, coach.Reply) and "not now" in reply.note
 
@@ -130,9 +130,7 @@ def test_a_hint_gives_the_idea_first_and_then_the_command():
 
 def test_a_weak_idea_is_never_rated_best():
     run = Run(SCENARIOS["web-shell"], 5, 0)
-    run.alert_turn = 0
-    run.play(Decision("find_form", "", ""))
-    run.play(Decision("read_programs", "", ""))
+    one_by_one(run, "find_form")
     ratings = coach.rate(run)
     decoys = {m.id for m in run.scenario.moves if m.decoy}
     assert max(ratings.values()) == max(v for k, v in ratings.items() if k not in decoys)

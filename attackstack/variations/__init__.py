@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 
 from ..engine.rename import rename
 from ..engine.scenario import Scenario
-from ..engine.variation import Guardrail, Obstacle, Odds, Unfair, balance, vary
+from ..engine.variation import Guardrail, Obstacle, Odds, Unfair, at_pace, balance, vary
 from .denial_of_service import VARIATION as DENIAL_OF_SERVICE
 from .kit import Setting, Variation, check_setting
 from .leaked_cloud_key import VARIATION as LEAKED_CLOUD_KEY
@@ -92,10 +92,9 @@ def build(base: Scenario, setting: Setting, picks: Picks, rng: random.Random, id
     found = odds(base, picks)
     if must_be_fair and found.favors:
         raise Unfair(f"the attacker would win {found.attacker:.0%} of runs")
-    ready = named(base, setting.words, picks, rng)
+    ready = at_pace(named(base, setting.words, picks, rng), found.pace)
     return replace(
         ready,
-        delays=found.delays,
         id=id_,
         name=f"{base.name}: {setting.organization}",
         story=setting.story,

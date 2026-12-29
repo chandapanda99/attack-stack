@@ -44,6 +44,8 @@ export async function startRun(scenario, by = null) {
     mode,
     /** The side the user plays, or null when they watch. */
     side: mode === "automatic" ? null : side,
+    /** The side whose moves are secret until the run ends, if any. */
+    secret: mode === "automatic" || showOpponent ? null : side === "attacker" ? "defender" : "attacker",
     state,
     players: null,
     turns: [],
@@ -52,21 +54,24 @@ export async function startRun(scenario, by = null) {
   };
 }
 
-/** Play one turn. `move` is the user's own, as { move } or { command }. */
+/** Run the clock to the next result. `move` is what the user starts now, as { move } or { command }. */
 export async function playTurn(run, move) {
   const { turn, reply, state, results, turns } = await api("POST", `/runs/${run.id}/turn`, move);
   if (turn) run.turns.push(turn);
   // The other side's moves are revealed when the run ends.
-  let shift = 0;
+  let renumber = (number) => number;
   if (turns) {
-    // A defender sees the attacker's opening as one move until now, so later turns can get new numbers.
-    shift = turns.length - run.turns.length;
-    if (shift) run.explanations.clear();
+    // Turns that the user did not know of can come before theirs, so theirs can get new numbers.
+    const known = run.turns;
+    const own = turns.filter((t) => t.side === run.side);
+    const before = (number) => known.slice(0, number).filter((t) => t.side === run.side).length;
+    renumber = (number) => (known[number - 1].side === run.side ? own[before(number) - 1].number : number);
+    if (turns.length !== known.length) run.explanations.clear();
     run.turns = turns;
   }
   run.state = state;
   run.results = results;
-  return { turn, reply, shift };
+  return { turn, reply, renumber };
 }
 
 export const getHint = (run) => api("POST", `/runs/${run.id}/hint`);

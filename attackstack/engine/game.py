@@ -1,20 +1,24 @@
-"""The turn loop and the record of what happened."""
+"""The simulated clock, the two sides working at once, and the record of what happened."""
 
 from __future__ import annotations
 
 import copy
 import random
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
 from .scenario import Command, Move, Scenario
-from .world import Side, World, other
+from .world import Side, World
 
 Outcome = Literal["defender", "attacker", "partial", "unresolved"]
 
 
 # What brings the defender in when the attacker wastes its time instead of setting off an alert.
 ROUTINE_CHECK = "A routine check found activity that nobody at work can explain."
+# A command that is refused fails after this many seconds, however long the work would have taken.
+REFUSED_AFTER = 20
+# How much longer or shorter than usual a move can take.
+PACE = (0.8, 1.2)
 
 
 class IllegalMove(ValueError):
@@ -45,6 +49,10 @@ class Turn:
     summary: str
     exploited: list[str]
     fixed: list[str]
+    # When it began. `clock` is when it ended.
+    start: int = 0
+    # The other side stopped it before it was done.
+    cut: bool = False
 
     @property
     def background(self) -> str:
@@ -55,17 +63,38 @@ class Turn:
 
 
 @dataclass
+class Action:
+    """What a side is busy with. Its result comes when the clock reaches `end`."""
+
+    side: Side
+    move: Move
+    decision: Decision
+    start: int
+    end: int
+    # How long this usually takes, which is what the side itself can expect.
+    usual: int
+    # The share that was done when the other side stopped it.
+    cut_at: float | None = None
+
+
+@dataclass
 class Run:
-    """One playthrough. Call `play` with a decision until `outcome` is set."""
+    """One playthrough. Call `play` with a decision until `outcome` is set.
+
+    Both sides work at once, and `to_move` is a side that is free to choose. `play` runs the clock until somebody is. To
+    follow along one result at a time, call `begin` for each side that is free, and otherwise `land`. The clock never
+    depends on how long a player thinks.
+    """
 
     scenario: Scenario
     seed: int
-    # Moves the attacker still gets after the first alert, before somebody looks at it. Drawn from the seed when left out.
+    # How many times `look_after` go by after the first alert, before somebody looks at it. Drawn from the seed when left out.
     delay: int | None = None
     rng: random.Random = field(init=False)
     world: World = field(init=False)
     turns: list[Turn] = field(init=False, default_factory=list)
-    to_move: Side = field(init=False, default="attacker")
+    # None while everybody is busy.
+    to_move: Side | None = field(init=False, default="attacker")
     outcome: Outcome | None = field(init=False, default=None)
     attacker_done: bool = field(init=False, default=False)
     stage_index: int = field(init=False, default=-1)
@@ -80,6 +109,11 @@ class Run:
     # The first alert the attacker set off, and the number of that turn.
     alert: str = field(init=False, default="")
     alert_turn: int | None = field(init=False, default=None)
+    alert_at: int = field(init=False, default=0)
+    # What each side is doing now.
+    working: dict[Side, Action] = field(init=False, default_factory=dict)
+    # When the defender started, which is when somebody looked at the alert.
+    looked_at: int | None = field(init=False, default=None)
     _cleanup_left: int = field(init=False)
 
     def __post_init__(self) -> None:
@@ -102,9 +136,12 @@ class Run:
 
     def _alert_facts(self, side: Side) -> list[str]:
         if side == "defender":
-            return [f"The first alert: {self.alert}"] if self.alert else []
+            if not self.alert:
+                return []
+            busy = "The attacker may be in the middle of something. What you finish in time can still cut it off."
+            return [f"The first alert: {self.alert}", busy]
         if self.alert:
-            return ["You have probably set off an alert, so expect the defender to act."]
+            return ["You have probably set off an alert, so the defender may be working against you at this moment."]
         return ["Nothing you have done so far should have set off an alert."] if self.turns else []
 
     def history(self, side: Side) -> list[Turn]:
@@ -122,22 +159,41 @@ class Run:
         twin.reached = set(self.reached)
         twin.exploited = list(self.exploited)
         twin.plans = dict(self.plans)
+        twin.working = {side: copy.copy(action) for side, action in self.working.items()}
         return twin
 
-    def play(self, decision: Decision) -> Turn:
+    def play(self, decision: Decision) -> Turn | None:
+        """Make a move. This can end without a result, because the other side has to choose first."""
+        action = self.begin(decision)
+        own = None
+        while self.outcome is None and self.to_move is None:
+            turn = self.land()
+            if turn and turn.side == action.side:
+                own = turn
+        return own
+
+    def _chosen(self, decision: Decision) -> Move:
         if self.outcome is not None:
             raise IllegalMove("This run has already finished.")
-        possible = self.scenario.available(self.world, self.to_move, decoys=True)
+        possible = self.scenario.available(self.world, self.to_move, decoys=True) if self.to_move else []
         move = next((m for m in possible if m.id == decision.move_id), None)
         if move is None:
             raise IllegalMove(f"'{decision.move_id}' is not possible right now.")
+        return move
 
+    def _finish(self, move: Move, decision: Decision, start: int, cut_at: float | None = None) -> Turn:
+        """Work out what the move did, and record it."""
         open_before = self.open_vulnerabilities()
-        self.world.clock += move.seconds
         result = move.run(self.world, self.rng)
+        partly = bool(cut_at and move.part)
+        if partly:
+            printed, note = move.part(self.world, cut_at)
+            first, *rest = result.commands
+            result.commands = [replace(first, output=f"{printed}\n{first.output}"), *rest]
+            result.summary = f"{note} {result.summary}"
 
         exploited: list[str] = []
-        if move.side == "attacker" and result.worked:
+        if move.side == "attacker" and (result.worked or partly):
             exploited = [v for v in move.vulnerabilities if v not in self.exploited]
             self.exploited.extend(exploited)
             if move.stage:
@@ -157,15 +213,90 @@ class Run:
             summary=result.summary,
             exploited=exploited,
             fixed=[v for v in open_before if v not in still_open],
+            start=start,
+            cut=cut_at is not None,
         )
         self.turns.append(turn)
         self.plans[move.side] = decision.plan
         if move.side == "attacker" and self.alert_turn is None:
             self.alert = result.alert or move.alert or (ROUTINE_CHECK if move.decoy else "")
             self.alert_turn = turn.number if self.alert else None
+            self.alert_at = self.world.clock
         self._update_times()
-        self._next_turn(move.side)
         return turn
+
+    # On the clock
+
+    def begin(self, decision: Decision) -> Action:
+        """The side that is free starts a move. Nothing comes of it until it lands."""
+        move = self._chosen(decision)
+        now, usual = self.world.clock, move.usual_seconds(self.world)
+        length = usual if move.steady else max(1, round(usual * self.rng.uniform(*PACE)))
+        if move.stops and move.stops(self.world):
+            length = min(length, REFUSED_AFTER)
+        elif move.begins:
+            move.begins(self.world)
+        action = Action(move.side, move, decision, now, now + length, usual)
+        self.working[move.side] = action
+        self.to_move = self._who_is_free()
+        return action
+
+    def land(self) -> Turn | None:
+        """Move the clock to the next result and return it. Returns None when the defender comes in first."""
+        if self.outcome is not None or self.to_move is not None:
+            raise IllegalMove("Somebody has to choose a move first.")
+        action = min(self.working.values(), key=lambda a: (a.end, a.cut_at is None, a.start), default=None)
+        looks_at = self.alert_at + self.delay * self.scenario.look_after
+        if self.looked_at is None and self.alert and (action is None or looks_at <= action.end):
+            self.world.clock = self.looked_at = max(self.world.clock, looks_at)
+            self.to_move = "defender"
+            return None
+
+        self.world.clock = action.end
+        del self.working[action.side]
+        turn = self._finish(action.move, action.decision, action.start, action.cut_at)
+        if action.side == "attacker":
+            self.world.connected = False
+        for busy in self.working.values():
+            self._cut_off(busy)
+        self._after_landing(action.side)
+        return turn
+
+    def _cut_off(self, action: Action) -> None:
+        """Stop what the other side is doing if it cannot go on after what just happened."""
+        if action.move.stops and action.cut_at is None and action.move.stops(self.world):
+            action.cut_at = (self.world.clock - action.start) / (action.end - action.start)
+            action.end = self.world.clock
+
+    def _after_landing(self, side: Side) -> None:
+        if self.world.asset_lost:
+            self.outcome = "attacker"
+        else:
+            if self.attacker_done and side == "defender":
+                self._cleanup_left -= 1
+            if "attacker" not in self.working and not self.scenario.available(self.world, "attacker"):
+                self.attacker_done = True
+                if not self.alert:
+                    self.looked_at = self.world.clock
+            # The defender always gets to look, also when the attack failed by itself.
+            defended = side == "defender" or bool(self.history("defender"))
+            if self.attacker_done and defended and (self._cleanup_left <= 0 or not self._work_left()):
+                self.outcome = self._final_outcome()
+            elif len(self.turns) >= self.scenario.max_turns:
+                self.outcome = self._final_outcome()
+        if self.outcome:
+            self.working.clear()
+        self.to_move = self._who_is_free()
+
+    def _who_is_free(self) -> Side | None:
+        # A move that was just cut off ends before anybody starts something new.
+        if self.outcome or any(a.cut_at is not None for a in self.working.values()):
+            return None
+        if "attacker" not in self.working and not self.attacker_done:
+            return "attacker"
+        if "defender" not in self.working and self.looked_at is not None:
+            return "defender"
+        return None
 
     def _update_times(self) -> None:
         if self.detected_at is None and self.world.attack_seen:
@@ -174,27 +305,6 @@ class Run:
             self.contained_at = None
         elif self.contained_at is None:
             self.contained_at = self.world.clock
-
-    def _next_turn(self, moved: Side) -> None:
-        if self.world.asset_lost:
-            self.outcome = "attacker"
-            return
-        if self.attacker_done:
-            self._cleanup_left -= 1
-        self.to_move = "defender" if self.attacker_done else moved if self._works_alone() else other(moved)
-        if self.to_move == "attacker" and not self.options():
-            self.attacker_done = True
-            self.to_move = "defender"
-        if self.attacker_done and (self._cleanup_left <= 0 or not self._work_left()):
-            self.outcome = self._final_outcome()
-        elif len(self.turns) >= self.scenario.max_turns:
-            self.outcome = self._final_outcome()
-
-    def _works_alone(self) -> bool:
-        """The defender comes in after the first alert, or a little later when nobody looks at it at once."""
-        if any(t.side == "defender" for t in self.turns):
-            return False
-        return self.alert_turn is None or len(self.turns) < self.alert_turn + self.delay
 
     def _work_left(self) -> bool:
         """True while something the attacker used or damaged is still unfixed."""
@@ -211,7 +321,10 @@ class Run:
         return [v.id for v in self.scenario.vulnerabilities if v.is_open(self.world)]
 
     def snapshot(self) -> dict[str, Any]:
-        harmed = self.world.asset_lost or self.world.damage_left
+        harmed, part, now = self.world.asset_harmed, self.world.part_lost, self.world.harm_under_way
+        lost_word = self.scenario.asset_lost_word
+        if 0 < part < 1 and not self.world.asset_lost:
+            lost_word = f"{part:.0%} {lost_word.lower()}"
         still_open = self.open_vulnerabilities()
         stages = {
             v: m.stage
@@ -226,8 +339,8 @@ class Run:
             "attacker_done": self.attacker_done,
             "stage_index": self.stage_index,
             "stages_reached": [s.id for s in self.scenario.stages if s.id in self.reached],
-            "asset_safe": not harmed,
-            "asset_status": self.scenario.asset_lost_word if harmed else "Safe",
+            "asset_safe": not (harmed or now),
+            "asset_status": now or (lost_word if harmed else "Safe"),
             "vulnerabilities": [
                 {
                     "id": v.id,
@@ -260,6 +373,9 @@ class Run:
             "attacks_tried": len(attacks),
             "attacks_worked": sum(t.worked for t in attacks),
             "defender_actions": len(responses),
+            # The share that got out or was damaged although the attacker was stopped.
+            "part_lost": round(self.world.part_lost, 2) if self.outcome != "attacker" else 0,
+            "part_damaged": self.world.harm_shows,
             "attacks": [
                 {
                     "turn": t.number,

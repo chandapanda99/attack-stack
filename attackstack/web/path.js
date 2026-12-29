@@ -1,7 +1,10 @@
 import { h, svg } from "./dom.js";
 
-/** The stages from the first scan to the attacker's prize, and who holds each one. */
-export function path(stages, state) {
+/**
+ * The stages from the first scan to the attacker's prize, and who holds each one. `sure` is false when a stage that was not
+ * reached may only be one that nobody has noticed.
+ */
+export function path(stages, state, sure = true) {
   return h(
     "ol",
     { class: "path", vars: { "--stages": stages.length } },
@@ -15,15 +18,15 @@ export function path(stages, state) {
         { class: [reached && "reached", fixed && "fixed", passed && "passed"].filter(Boolean).join(" ") },
         marker(reached, fixed),
         h("span", { class: "name" }, stage.name),
-        h("span", { class: "state" }, describe(weakness, reached, fixed)),
+        h("span", { class: "state" }, describe(weakness, reached, fixed, sure)),
       );
     }),
   );
 }
 
-function describe(weakness, reached, fixed) {
+function describe(weakness, reached, fixed, sure) {
   if (!weakness || (!reached && !fixed)) return "";
-  if (fixed) return `${weakness.name}, ${reached ? "used, now fixed" : "fixed in time"}`;
+  if (fixed) return `${weakness.name}, ${reached ? "used, now fixed" : sure ? "fixed in time" : "fixed"}`;
   return `${weakness.name}, used`;
 }
 

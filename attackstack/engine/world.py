@@ -8,14 +8,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from ipaddress import ip_address, ip_network
-from typing import Literal
+from typing import ClassVar, Literal
 
 SSH = 22
 Side = Literal["attacker", "defender"]
-
-
-def other(side: Side) -> Side:
-    return "defender" if side == "attacker" else "attacker"
 
 
 @dataclass
@@ -36,6 +32,9 @@ class World:
     """What the turn loop needs to know. Each scenario adds its own machines to this."""
 
     clock: int = 0
+    # The attacker's move under way keeps using one open connection, so a rule that refuses new ones comes too late. The
+    # engine resets it when the move ends.
+    connected: bool = False
     obstacles: Obstacles = field(default_factory=Obstacles)
 
     @property
@@ -47,6 +46,24 @@ class World:
     def damage_left(self) -> bool:
         """Harm that the defender can still repair, such as files to restore."""
         return False
+
+    @property
+    def asset_harmed(self) -> bool:
+        """Whether anything has happened to what the attacker is after."""
+        return self.asset_lost or self.damage_left
+
+    @property
+    def part_lost(self) -> float:
+        """The share that the attacker already has, from 0 to 1, when they were cut off before they had everything."""
+        return 0.0
+
+    @property
+    def harm_under_way(self) -> str:
+        """What is happening to it at this moment, if everybody can see that."""
+        return ""
+
+    # Everybody notices this harm. Copying leaves no trace, so a defender cannot tell how much is gone.
+    harm_shows: ClassVar[bool] = False
 
     @property
     def attack_seen(self) -> bool:
@@ -151,6 +168,8 @@ class AttackerMachine:
     # How many rounds of guessing it takes to reach the right password.
     guesses_needed: int = 2
     stolen: bool = False
+    # The share of the customer file that the attacker has.
+    copied: float = 0.0
 
     @property
     def address(self) -> str:
@@ -220,6 +239,14 @@ class SshWorld(World):
     @property
     def asset_lost(self) -> bool:
         return self.attacker.stolen
+
+    @property
+    def asset_harmed(self) -> bool:
+        return self.asset_lost or self.attacker.copied > 0
+
+    @property
+    def part_lost(self) -> float:
+        return self.attacker.copied
 
     @property
     def attack_seen(self) -> bool:

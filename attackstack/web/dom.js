@@ -98,12 +98,20 @@ export function topbar(...children) {
 }
 
 export function duration(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  const two = (number) => String(number).padStart(2, "0");
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return `${hours ? `${hours}:${two(minutes)}` : minutes}:${two(seconds % 60)}`;
 }
 
 export function spokenDuration(seconds) {
-  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
   const rest = seconds % 60;
-  return [minutes && `${minutes} min`, (rest || !minutes) && `${rest} s`].filter(Boolean).join(" ");
+  return [hours && `${hours} h`, minutes && `${minutes} min`, (rest || seconds < 60) && `${rest} s`].filter(Boolean).join(" ");
+}
+
+/** How long something usually takes, in whole minutes. */
+export function about(seconds) {
+  return `about ${Math.max(1, Math.round(seconds / 60))} min`;
 }

@@ -22,6 +22,8 @@ WEB_SHELL = Technique("T1505.003", "Web Shell", "Persistence")
 UNIX_SHELL = Technique("T1059.004", "Unix Shell", "Execution")
 FILE_PASSWORDS = Technique("T1552.001", "Credentials In Files", "Credential Access")
 DATABASES = Technique("T1213.006", "Databases", "Collection")
+# In bytes, to carry on from where a copy was cut off.
+DUMP_SIZE = 6_204_000_000
 
 
 @dataclass
@@ -51,7 +53,6 @@ class CareersWorld(NetWorld):
     plant_refused: bool = False
     planted_gone: bool = False
     records_unreadable: bool = False
-    copy_started: bool = False
     # The attacker's files that the defender has found
     found_files: set[str] = field(default_factory=set)
 
@@ -64,6 +65,31 @@ def attacker_has_way_in(w: CareersWorld) -> bool:
 
 
 # Attacker
+
+
+def _no_answer(w: CareersWorld) -> bool:
+    return not w.reachable(w.address)
+
+
+def _file_stopped(w: CareersWorld, path: str) -> bool:
+    """Nothing can be run through this file."""
+    works = w.second_file if path == SECOND else w.first_file and w.uploads_run
+    return _no_answer(w) or not works
+
+
+def _shell_stopped(w: CareersWorld) -> bool:
+    return _file_stopped(w, w.using or FIRST)
+
+
+def _start_copy(w: CareersWorld) -> None:
+    """The records come through in pieces, and each piece leaves lines in the logs."""
+    _through(w, w.using or FIRST, f"mysqldump -ucareers -p{w.password} careers applicants", "steal")
+
+
+def _part_copied(w: CareersWorld, share: float) -> tuple[str, str]:
+    w.keep_part(share)
+    out = "curl: (18) transfer closed with outstanding read data remaining"
+    return out, f"The attacker had {w.copied:.0%} of the records when the copy was cut off."
 
 
 def _blocked(w: CareersWorld, command: str) -> Result | None:
@@ -174,11 +200,11 @@ def _plant(w: CareersWorld, rng: random.Random) -> Result:
 
 def _steal(w: CareersWorld, rng: random.Random) -> Result:
     path, command = w.using or FIRST, f"mysqldump -ucareers -p{w.password} careers applicants"
-    if w.copy_started:
-        command += " | tail -c +2543001"
+    if w.copied:
+        command += f" | tail -c +{int(w.copied * DUMP_SIZE)}"
     if failed := _through(w, path, command, "steal"):
         return failed
-    text = _run_line(path, command) + (" >> applicants.sql" if w.copy_started else " -o applicants.sql")
+    text = _run_line(path, command) + (" >> applicants.sql" if w.copied else " -o applicants.sql")
     if w.password != w.database_password:
         w.password = None
         out = "mysqldump: Got error: 1045: Access denied for user 'careers'@'localhost'"
@@ -187,12 +213,8 @@ def _steal(w: CareersWorld, rng: random.Random) -> Result:
         w.records_unreadable = True
         out = "INSERT INTO applicants VALUES ('enc:v1:9fK2...','enc:v1:Qm81...')"
         return Result(False, [Command(text, out)], "The records are encrypted, so the copy is useless.")
-    if w.slow_line and not w.copy_started:
-        w.copy_started = True
-        out = "curl: (18) transfer closed with outstanding read data remaining"
-        return Result(True, [Command(text, out)], "The download broke off partway. The attacker has to ask for the rest.")
     w.lost = True
-    return Result(True, [Command(text, "100  6204k  applicants.sql")], "Every job application is now on the attacker's machine.")
+    return Result(True, [Command(text, "100  6204M  applicants.sql")], "Every job application is now on the attacker's machine.")
 
 
 def _can_upload_again(w: CareersWorld) -> bool:
@@ -212,12 +234,13 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/careers/apply*",),
         side="attacker",
         title="Look for an upload form",
-        seconds=5,
+        seconds=60,
         stage="probe",
         technique=SEARCH_SITE,
         vulnerabilities=("open_form",),
         available=lambda w: w.can_connect() and not (w.form_found or w.form_closed),
         run=_find_form,
+        stops=lambda w: _no_answer(w) or not w.form_open,
         weight=lambda w: 10,
         why="A careers page usually accepts files. That is a way to put something of mine on the server.",
         next_step="Try to upload a program instead of a CV.",
@@ -230,12 +253,13 @@ ATTACKER_MOVES = (
         typed=("curl|wget *@*.php* *careers/apply*",),
         side="attacker",
         title="Upload a program as a CV",
-        seconds=7,
+        seconds=90,
         stage="upload",
         technique=EXPLOIT,
         vulnerabilities=("any_type",),
         available=lambda w: w.can_connect() and w.form_found and not w.uploaded and w.using is None and _can_upload_again(w),
         run=_upload,
+        stops=lambda w: _no_answer(w) or not (w.form_open and w.any_file_type),
         weight=lambda w: 9,
         why="The form asks for a CV, but it may not check what it gets.",
         next_step="Open the file and see whether the server runs it.",
@@ -255,12 +279,13 @@ ATTACKER_MOVES = (
         side="attacker",
         alert="The server's monitor saw the website's own account run a command, which it normally never does.",
         title="Run a command through the file",
-        seconds=4,
+        seconds=30,
         stage="run",
         technique=WEB_SHELL,
         vulnerabilities=("runs_uploads",),
         available=lambda w: w.can_connect() and w.uploaded and w.using is None and not w.programs_refused,
         run=_start,
+        stops=lambda w: _file_stopped(w, FIRST),
         weight=lambda w: 9,
         why="If the server treats my file as part of the website, it will run it for me.",
         next_step="Read the website's settings for a password.",
@@ -279,12 +304,13 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/*.php* *c=*config.php*",),
         side="attacker",
         title="Read the database password",
-        seconds=5,
+        seconds=90,
         stage="config",
         technique=FILE_PASSWORDS,
         vulnerabilities=("plain_password",),
         available=lambda w: w.can_connect() and w.using is not None and w.password is None and not w.config_refused,
         run=_read_config,
+        stops=lambda w: _shell_stopped(w) or not w.config_readable,
         weight=lambda w: 7,
         why="The website has to know its database password, so it is probably written in a file.",
         next_step="Hide a second file, then copy the records.",
@@ -297,7 +323,7 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/*.php* *c=cp*",),
         side="attacker",
         title="Hide a second file",
-        seconds=5,
+        seconds=90,
         stage="hide",
         technique=WEB_SHELL,
         vulnerabilities=("writable_site",),
@@ -305,11 +331,12 @@ ATTACKER_MOVES = (
             w.can_connect() and w.using == FIRST and not w.plant_refused and (not w.planted or w.planted_gone)
         ),
         run=_plant,
+        stops=lambda w: _shell_stopped(w) or not w.site_writable,
         weight=lambda w: 7,
         why="Someone may find the first file. A second one, with a dull name, will keep the door open.",
         next_step="Copy the applicants' records.",
         guide=(
-            "Puts a copy outside the upload folder, as a way back if the first file is found. It costs a turn, is not "
+            "Puts a copy outside the upload folder, as a way back if the first file is found. It takes time, is not "
             "needed to reach the records, and fails if the site's files are read-only."
         ),
         lesson="The copy sits outside the upload folder and looks like an old part of the site, so cleaning up uploads misses it.",
@@ -320,10 +347,11 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/{SECOND}* *c=*",),
         side="attacker",
         title="Return through the second file",
-        seconds=4,
+        seconds=30,
         technique=WEB_SHELL,
         available=lambda w: w.can_connect() and w.planted and not w.planted_gone and w.using is None,
         run=_return,
+        stops=lambda w: _file_stopped(w, SECOND),
         weight=lambda w: 10,
         why="They found my first file, but maybe not the copy.",
         next_step="Finish quickly, before they find this one too.",
@@ -339,18 +367,23 @@ ATTACKER_MOVES = (
         typed=(f"curl|wget *{TARGET}/*.php* *c=*mysqldump*",),
         side="attacker",
         title="Copy the applicants' records",
-        seconds=12,
+        seconds=480,
         stage="steal",
         technique=DATABASES,
         vulnerabilities=("plain_records",),
         available=lambda w: w.can_connect() and w.using is not None and w.password is not None and not w.records_unreadable,
         run=_steal,
-        weight=lambda w: 20 if w.copy_started else 7 if w.planted or w.plant_refused else 4,
+        begins=_start_copy,
+        stops=lambda w: _shell_stopped(w) or w.password != w.database_password or w.records_encrypted,
+        part=_part_copied,
+        size=lambda w: (1.5 if w.slow_line else 1) * w.left_to_copy,
+        weight=lambda w: 20 if w.copied else 7 if w.planted or w.plant_refused else 4,
         why="I have the database password and a way to run commands. That is all I need.",
         next_step="Leave with the records.",
         guide=(
-            "Copies the records with the database password. On a slow connection it can take a second turn. It fails "
-            "if the password has been changed, and gains nothing if the records are encrypted."
+            "Copies the records with the database password, a piece at a time. A slow connection takes longer. It is cut "
+            "off if the file in use is deleted or the password is changed, but what was copied by then is kept. It gains "
+            "nothing if the records are encrypted."
         ),
         lesson="With the website's own password, the attacker asks the database for a full copy and downloads it.",
         prevention="Encrypt personal details, and delete applications you no longer need.",
@@ -502,7 +535,7 @@ DEFENDER_MOVES = (
         typed=("cat|less|more|tail|head|grep *nginx/access.log",),
         side="defender",
         title="Read the website log",
-        seconds=10,
+        seconds=90,
         available=lambda w: True,
         run=_read_web_log,
         weight=lambda w: 6 if not w.attack_seen else 2,
@@ -520,7 +553,7 @@ DEFENDER_MOVES = (
         typed=("find|ls|dir *careers/uploads*",),
         side="defender",
         title="Look for programs among the uploads",
-        seconds=5,
+        seconds=45,
         available=lambda w: True,
         run=_check_uploads,
         weight=lambda w: 1 if "upload" in w.seen else 4,
@@ -535,7 +568,7 @@ DEFENDER_MOVES = (
         typed=("journalctl _UID=33", "journalctl _UID=www-data", "ps *", "ausearch *"),
         side="defender",
         title="See what the website has been running",
-        seconds=8,
+        seconds=90,
         available=lambda w: True,
         run=_read_programs,
         weight=lambda w: 2.5,
@@ -553,7 +586,7 @@ DEFENDER_MOVES = (
         typed=("git status", "git diff", "find *careers *.php*", "find *careers/theme*", "ls *careers/theme*"),
         side="defender",
         title="Compare the site with a clean copy",
-        seconds=9,
+        seconds=90,
         available=lambda w: w.attack_seen,
         run=_compare_site,
         weight=lambda w: 0.5 if SECOND in w.found_files else 2.5,
@@ -569,7 +602,7 @@ DEFENDER_MOVES = (
         typed=("rm|mv|shred|unlink *uploads/cv.php",),
         side="defender",
         title="Delete the uploaded program",
-        seconds=4,
+        seconds=30,
         available=lambda w: FIRST in w.found_files,
         run=_delete_first,
         weight=lambda w: 4,
@@ -587,7 +620,7 @@ DEFENDER_MOVES = (
         typed=("rm|mv|shred|unlink *theme/footer-old.php", "git clean *"),
         side="defender",
         title="Delete the hidden copy",
-        seconds=4,
+        seconds=30,
         available=lambda w: SECOND in w.found_files,
         run=_delete_second,
         weight=lambda w: 10,
@@ -605,7 +638,7 @@ DEFENDER_MOVES = (
         typed=("echo|printf|tee *uploads* *nginx*", "sed *uploads* *nginx*"),
         side="defender",
         title="Stop programs in the upload folder",
-        seconds=10,
+        seconds=120,
         vulnerabilities=("runs_uploads",),
         available=lambda w: bool(w.seen & {"upload", "run"}) and w.uploads_run,
         run=_no_programs,
@@ -624,7 +657,7 @@ DEFENDER_MOVES = (
         typed=("git merge|pull|cherry-pick|checkout *pdf-only*",),
         side="defender",
         title="Accept only PDF files",
-        seconds=20,
+        seconds=300,
         vulnerabilities=("any_type",),
         available=lambda w: bool(w.seen & {"upload", "run"}) and w.any_file_type,
         run=_pdf_only,
@@ -640,7 +673,7 @@ DEFENDER_MOVES = (
         typed=("git merge|pull|cherry-pick|checkout *sign-in-to-apply*",),
         side="defender",
         title="Ask applicants to sign in",
-        seconds=20,
+        seconds=300,
         vulnerabilities=("open_form",),
         available=lambda w: bool(w.seen & {"upload", "run"}) and w.form_open,
         run=_require_sign_in,
@@ -656,7 +689,7 @@ DEFENDER_MOVES = (
         typed=("rotate-db-password", "mysql|mariadb ~*alter*user*careers*", "mysql|mariadb ~*set*password*careers*"),
         side="defender",
         title="Change and move the database password",
-        seconds=12,
+        seconds=180,
         vulnerabilities=("plain_password",),
         available=lambda w: bool(w.seen & {"run", "config", "hide"}) and w.config_readable,
         run=_move_password,
@@ -675,7 +708,7 @@ DEFENDER_MOVES = (
         typed=("chown root*|-R *careers*", "chmod *-w* *careers*"),
         side="defender",
         title="Make the site's files read-only",
-        seconds=6,
+        seconds=60,
         vulnerabilities=("writable_site",),
         available=lambda w: bool(w.seen & {"run", "hide"}) and w.site_writable,
         run=_lock_files,
@@ -694,7 +727,7 @@ DEFENDER_MOVES = (
         typed=("php *encrypt-applicants*",),
         side="defender",
         title="Encrypt the applicants' records",
-        seconds=25,
+        seconds=600,
         vulnerabilities=("plain_records",),
         available=lambda w: bool(w.seen & {"run", "config", "hide"}) and not w.records_encrypted,
         run=_encrypt_records,
@@ -717,7 +750,7 @@ DECOYS = (
         summary="Only the website is open.",
         lesson="The firewall is set up well here. The way in is a page on the website itself.",
         typed=("nmap *",),
-        seconds=20,
+        seconds=300,
     ),
     decoy(
         id="upload_real_cv",
@@ -728,7 +761,7 @@ DECOYS = (
         summary="The form works. A PDF cannot run commands, though.",
         lesson="A document does not give the attacker any control. The form has to accept a program for that.",
         typed=("curl|wget *@*.pdf* *careers/apply*",),
-        seconds=5,
+        seconds=60,
     ),
     decoy(
         id="read_robots",
@@ -739,7 +772,7 @@ DECOYS = (
         summary="It hides nothing.",
         lesson="This file sometimes gives away hidden pages. Here it holds nothing useful.",
         typed=("curl|wget */robots.txt",),
-        seconds=4,
+        seconds=30,
     ),
     decoy(
         id="restart_site",
@@ -806,6 +839,7 @@ def situation(w: CareersWorld, side: Side) -> list[str]:
         (w.config_refused, "The settings file no longer contains the password."),
         (w.planted and not w.planted_gone, f"You hid a copy at /{SECOND}."),
         (w.planted_gone, "Your hidden copy is gone."),
+        (w.copied > 0, f"You have {w.copied:.0%} of the applicants' records."),
         (w.records_unreadable, "The applicants' records are encrypted."),
     ]
     return w.attacker_address_facts() + [text for yes, text in found if yes]
@@ -839,7 +873,7 @@ SCENARIO = Scenario(
     evidence=lambda w: set(w.seen) | ({"probe"} if w.seen else set()),
     asset="Applicants' records",
     defender_prompt=ADMIN,
-    cleanup_turns=8,
+    cleanup_turns=11,
     stages=(
         Stage("probe", "Find the form"),
         Stage("upload", "Upload"),
@@ -887,7 +921,6 @@ SCENARIO = Scenario(
         ),
     ),
     moves=ATTACKER_MOVES + DEFENDER_MOVES + DECOYS,
-    spare_delay=1,
     new_world=new_world,
     attacker_has_way_in=attacker_has_way_in,
 )

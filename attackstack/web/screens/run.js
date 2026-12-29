@@ -1,10 +1,11 @@
 import { level } from "../api.js";
-import { announce, choice, duration, h, topbar } from "../dom.js";
+import { about, announce, choice, duration, h, topbar } from "../dom.js";
 import { path } from "../path.js";
 import { RULES } from "../players.js";
 import { explanation, getHint, playTurn, session } from "../session.js";
-import { explanationParts, turnFacts } from "../turn.js";
-import { VERDICT } from "../verdict.js";
+import { timeline } from "../timeline.js";
+import { explanationParts, turnFacts, when } from "../turn.js";
+import { verdict } from "../verdict.js";
 import { startScreen } from "./start.js";
 
 const MANUAL = "manual";
@@ -15,7 +16,6 @@ const SIDES = { attacker: "Attacker", defender: "Defender" };
 export async function runScreen() {
   const run = session.run;
   if (!run) return startScreen();
-
   let playing = false;
   let speed = MANUAL;
   let skipping = false;
@@ -29,19 +29,20 @@ export async function runScreen() {
 
   const clock = h("p", { class: "clock" });
   const stages = h("div", {});
+  const lanes = h("div", {});
   const problem = h("p", { class: "notice", role: "alert", hidden: true });
   const explain = h("section", { class: "panel explain", tabindex: "0", "aria-label": "Explanation" });
   const score = h("dl", { class: "score" });
   const main = h("button", { class: "button main", onclick: togglePlaying });
-  const next = h("button", { class: "button", onclick: playNext }, "Next turn");
+  const next = h("button", { class: "button", onclick: playNext }, "Next result");
   const skip = h("button", { class: "button wide", onclick: skipToEnd }, "Skip to the end");
   const results = h("a", { class: "button main wide", href: "#/results" }, "See the results");
   const speeds = h(
     "div",
     { class: "speed" },
-    h("span", { "aria-hidden": "true" }, "Turns"),
+    h("span", { "aria-hidden": "true" }, "Playback"),
     choice(
-      "Turns",
+      "Playback",
       [
         [MANUAL, "Manual"],
         [AUTO, "Auto-play"],
@@ -89,6 +90,7 @@ export async function runScreen() {
       ),
     ),
     stages,
+    lanes,
     h("div", { class: "terminals" }, terminals.attacker.element, terminals.defender.element),
     h(
       "div",
@@ -124,7 +126,7 @@ export async function runScreen() {
     render();
   }
 
-  /** Manual waits for "Next turn". Leaving it starts the timed playback. */
+  /** Manual waits for "Next result". Leaving it starts the timed playback. */
   function changeSpeed(value) {
     if (value === MANUAL) {
       playing = skipping = false;
@@ -155,9 +157,8 @@ export async function runScreen() {
     return run.side != null && !run.results && run.state.to_move === run.side;
   }
 
-  /** The last turn that can be shown. The other side's turns may be secret. */
   function latest() {
-    return run.turns.findLast((turn) => !turn.hidden)?.number ?? null;
+    return run.turns.at(-1)?.number ?? null;
   }
 
   /** Let the other side move until it is the user's turn again. */
@@ -171,7 +172,7 @@ export async function runScreen() {
     if (busy || !usersTurn()) return false;
     following = true;
     const result = await play(move);
-    if (result?.turn) playOpponent();
+    if (result && !result.reply) playOpponent();
     return result;
   }
 
@@ -195,20 +196,18 @@ export async function runScreen() {
       render();
       return null;
     }
-    const { turn, reply, shift } = result;
-    if (selected) selected += shift;
+    const { turn, reply, renumber } = result;
+    if (selected) selected = renumber(selected);
     if (turn) {
       hintText.replaceChildren();
       if (run.results) redrawTerminals();
       else addToTerminal(turn);
       if (following) selected = latest();
-      announce(
-        turn.hidden
-          ? `The ${turn.side} made a move.${usersTurn() ? " Your turn." : ""}`
-          : `${SIDES[turn.side]}: ${turn.title}. ${turn.summary}`,
-      );
+      announce(`${SIDES[turn.side]}: ${turn.title}. ${turn.summary}`);
     } else if (reply) {
       addReply(move.command, reply);
+    } else if (usersTurn()) {
+      announce("The first alert has gone off. Your turn.");
     }
     render();
     renderExplanation();
@@ -345,11 +344,6 @@ export async function runScreen() {
 
   function addToTerminal(turn) {
     const { screen, waiting } = terminals[turn.side];
-    if (turn.hidden) {
-      waiting.before(h("p", { class: "entry secret" }, `Turn ${turn.number}: secret until the run ends`));
-      screen.scrollTop = screen.scrollHeight;
-      return;
-    }
     waiting.before(
       h(
         "article",
@@ -357,8 +351,8 @@ export async function runScreen() {
         h(
           "button",
           { onclick: () => selectTurn(turn.number) },
-          h("span", {}, `Turn ${turn.number}: ${turn.title}`),
-          h("span", { class: "time" }, duration(turn.clock)),
+          h("span", {}, `${turn.cut ? "Cut off: " : ""}${turn.title}`),
+          h("span", { class: "time" }, when(turn)),
         ),
         turn.commands.map((command) => [
           h("pre", { class: "command" }, h("span", { class: "prompt" }, `${command.prompt} `), command.text),
@@ -369,15 +363,52 @@ export async function runScreen() {
     screen.scrollTop = screen.scrollHeight;
   }
 
+  /** What a side is doing now. Its result is not known yet. */
+  function working({ title, start, usual, prompt, command }) {
+    return h(
+      "div",
+      { class: "entry working" },
+      h("p", { class: "note" }, h("span", {}, title), h("span", { class: "time" }, `since ${duration(start)}`)),
+      h("pre", { class: "command" }, h("span", { class: "prompt" }, `${prompt} `), command),
+      h("p", { class: "note" }, `Still running, usually ${about(usual)}`),
+    );
+  }
+
+  function waitingText(side) {
+    if (run.secret === side && !run.results) {
+      return `You cannot see what the ${side} does until the run ends. They may be busy with something right now.`;
+    }
+    if (side === "attacker" && run.side === side && !usersTurn() && !run.results && !run.state.working[side] && run.state.attacker_out) {
+      return "You have nothing left to try. The defender is cleaning up.";
+    }
+    const { alert_at: alert, looked_at: looked } = run.state;
+    if (side === "defender" && !run.results && alert != null && looked == null) {
+      return `An alert went off at ${duration(alert)}, but nobody has looked at it yet.`;
+    }
+    if (!busy) return "";
+    if (side === run.side && !run.state.working[side]) return "Working…";
+    return run.state.to_move === side && side !== run.side ? "Choosing the next move…" : "";
+  }
+
+  function clockText() {
+    const time = duration(run.state.clock);
+    return run.secret === "attacker" && !run.results ? `${time} since the alert` : `${time} on the simulated clock`;
+  }
+
   function render() {
     const { state } = run;
-    clock.textContent = `Turn ${run.turns.length}, ${duration(state.clock)} on the simulated clock`;
-    stages.replaceChildren(path(run.scenario.stages, state));
+    clock.textContent = clockText();
+    lanes.replaceChildren(timeline(run, { selected, onselect: selectTurn }));
+    // A defender cannot tell whether a fix came in time while the other side's moves are secret.
+    stages.replaceChildren(path(run.scenario.stages, state, run.secret !== "attacker" || Boolean(run.results)));
 
     for (const side of Object.keys(terminals)) {
       const { waiting, screen, element: box } = terminals[side];
-      waiting.textContent = busy && state.to_move === side && side !== run.side ? "Choosing the next move…" : "";
-      if (waiting.textContent) screen.scrollTop = screen.scrollHeight;
+      waiting.textContent = waitingText(side);
+      box.querySelector(".working")?.remove();
+      const now = state.working?.[side];
+      if (now) waiting.before(working(now));
+      if (following && (now || waiting.textContent)) screen.scrollTop = screen.scrollHeight;
       for (const entry of box.querySelectorAll(".entry")) {
         entry.classList.toggle("selected", Number(entry.dataset.turn) === selected);
       }
@@ -417,16 +448,21 @@ export async function runScreen() {
     if (!hintText.childElementCount) helpButton.textContent = "Give me a hint";
     // Not `disabled`, which would take the keyboard focus away after every turn.
     commandInput.readOnly = !ready;
-    commandInput.placeholder = usersTurn() ? "Type a command, then press Enter" : "Wait for the other side";
+    commandInput.placeholder = usersTurn() ? "Type a command, then press Enter" : "Your command is running";
     if (moves.hidden) return;
     // Keep the space of the buttons while the other side moves, so the terminals do not change size.
     moves.style.minHeight = usersTurn() ? "" : `${moves.offsetHeight}px`;
     const hadFocus = moves.contains(document.activeElement);
-    const heading = h("h2", { tabindex: "-1" }, usersTurn() ? "Choose your move" : `The ${other(run.side)} is moving…`);
+    const heading = h("h2", { tabindex: "-1" }, usersTurn() ? "Choose your move" : "Working…");
     moves.replaceChildren(
       heading,
-      ...(usersTurn() ? run.state.choices : []).map(({ id, title }) =>
-        h("button", { class: "button wide", "aria-disabled": String(!ready), onclick: () => playOwn({ move: id }) }, title),
+      ...(usersTurn() ? run.state.choices : []).map(({ id, title, usual }) =>
+        h(
+          "button",
+          { class: "button wide", "aria-disabled": String(!ready), onclick: () => playOwn({ move: id }) },
+          title,
+          usual && h("span", { class: "takes" }, about(usual)),
+        ),
       ),
     );
     if (hadFocus) heading.focus({ preventScroll: true });
@@ -455,9 +491,9 @@ export async function runScreen() {
     if (!run.side) {
       return [
         ...setting(run.scenario.story),
-        h("h2", {}, "The attacker moves first"),
-        h("p", {}, "It works alone until it sets off an alert, and then the defender starts. Select Next turn to play each move, or choose Auto-play to let the run play by itself."),
-        h("p", {}, "Each move appears in a terminal above and is explained here. Select any move to read about it again."),
+        h("h2", {}, "Both sides work at the same time"),
+        h("p", {}, "The attacker works alone until it sets off an alert, and the defender starts when somebody looks at it. From then on it is a race: whoever finishes first can cut the other off."),
+        h("p", {}, "Select Next result to move the clock to the next thing that finishes, or choose Auto-play. The bars above show who is doing what, and when."),
       ];
     }
     return [
@@ -466,12 +502,13 @@ export async function runScreen() {
       h("p", {}, run.scenario[`${run.side}_brief`]),
       h("p", {}, h("strong", {}, "Your goal: "), run.scenario[`${run.side}_goal`]),
       run.side === "defender" && h("p", {}, "You start when the attacker sets off the first alert, so they may already have been at work for a while."),
+      h("p", {}, `The clock stands still while you think. Once you begin a move it takes time, and the ${other(run.side)} keeps working in the meantime. Either of you can cut the other off by finishing first.`),
       h(
         "p",
         {},
         run.mode === "choice"
           ? "Pick a move and the app types the command for you."
-          : `Type commands in the ${run.side}'s terminal. There is often more than one right way to write them, and a command that does nothing here never costs you a turn.`,
+          : `Type commands in the ${run.side}'s terminal. There is often more than one right way to write them, and a command that does nothing here takes no time.`,
       ),
       situation(),
     ].filter(Boolean);
@@ -494,7 +531,7 @@ export async function runScreen() {
     explain.scrollTop = 0;
     explain.replaceChildren(
       ...[
-        run.results && turn.number === run.turns.length && h("p", {}, h("strong", {}, VERDICT[run.results.outcome].title)),
+        run.results && turn.number === run.turns.length && h("p", {}, h("strong", {}, verdict(run.results, run.scenario).title)),
         h(
           "div",
           { class: "explain-heading" },

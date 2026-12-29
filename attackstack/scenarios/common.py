@@ -20,7 +20,7 @@ def pick_addresses(rng: random.Random, counts: tuple[int, ...]) -> list[str]:
 
 
 def stamp(clock: int) -> str:
-    return f"14:{clock // 60:02d}:{clock % 60:02d}"
+    return f"{14 + clock // 3600}:{clock // 60 % 60:02d}:{clock % 60:02d}"
 
 
 def join(items: Iterable[str]) -> str:
@@ -46,6 +46,8 @@ class NetWorld(World):
     firewall_denies: set[str] = field(default_factory=set)
     logs: list[LogEntry] = field(default_factory=list)
     lost: bool = False
+    # The share of the files or records that the attacker has.
+    copied: float = 0.0
     # What the attacker has learned
     unreachable: set[str] = field(default_factory=set)
     # What the defender has learned
@@ -56,6 +58,23 @@ class NetWorld(World):
     @property
     def asset_lost(self) -> bool:
         return self.lost
+
+    @property
+    def asset_harmed(self) -> bool:
+        return self.asset_lost or self.damage_left or self.copied > 0
+
+    @property
+    def part_lost(self) -> float:
+        return self.copied
+
+    def keep_part(self, share: float) -> None:
+        """The attacker keeps what a copy had fetched when it was cut off. The next copy carries on from there."""
+        # Never all of it, because then the copy would have finished.
+        self.copied = min(0.99, self.copied + share * (1 - self.copied))
+
+    @property
+    def left_to_copy(self) -> float:
+        return 1 - self.copied
 
     @property
     def attack_seen(self) -> bool:
@@ -145,7 +164,7 @@ def change_address(has_reason: Callable[[NetWorld], bool]) -> Move:
         typed=("wg-quick up",),
         side="attacker",
         title="Come back from another address",
-        seconds=12,
+        seconds=120,
         technique=PROXY,
         available=lambda w: not w.can_connect() and bool(w.spare_addresses) and has_reason(w),
         run=run,
@@ -186,7 +205,7 @@ def block_address(prompt: str, still_open: Callable[[NetWorld], str], limit: str
         check_typed=check,
         side="defender",
         title="Block the attacking address",
-        seconds=4,
+        seconds=45,
         available=lambda w: bool(w.to_block),
         run=run,
         weight=lambda w: 3,
@@ -211,7 +230,7 @@ def decoy(
     summary: str,
     lesson: str,
     typed: tuple[str, ...],
-    seconds: int = 15,
+    seconds: int = 60,
     prompt: str | None = None,
 ) -> Move:
     """A believable idea that does not help. It fills out the choices a person sees."""

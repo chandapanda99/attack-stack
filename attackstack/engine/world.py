@@ -18,11 +18,25 @@ def other(side: Side) -> Side:
     return "defender" if side == "attacker" else "attacker"
 
 
+@dataclass
+class Obstacles:
+    """How far each side has got with the extra obstacles of a varied scenario, by obstacle id."""
+
+    # What the attacker believes: it has run into these, found a way around these, and given up on these.
+    met: set[str] = field(default_factory=set)
+    passed: set[str] = field(default_factory=set)
+    given_up: set[str] = field(default_factory=set)
+    # What is true: the attacker got around these at least once, and the defender has closed the way around these.
+    beaten: set[str] = field(default_factory=set)
+    fixed: set[str] = field(default_factory=set)
+
+
 @dataclass(kw_only=True)
 class World:
     """What the turn loop needs to know. Each scenario adds its own machines to this."""
 
     clock: int = 0
+    obstacles: Obstacles = field(default_factory=Obstacles)
 
     @property
     def asset_lost(self) -> bool:

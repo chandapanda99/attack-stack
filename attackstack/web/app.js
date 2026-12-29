@@ -4,12 +4,16 @@ import { startScreen } from "./screens/start.js";
 import { runScreen } from "./screens/run.js";
 import { resultsScreen } from "./screens/results.js";
 import { settingsScreen } from "./screens/settings.js";
+import { libraryScreen } from "./screens/library.js";
+import { builderScreen } from "./screens/builder.js";
 
 const screens = {
   "#/": startScreen,
   "#/run": runScreen,
   "#/results": resultsScreen,
   "#/ai": settingsScreen,
+  "#/scenarios": libraryScreen,
+  "#/scenario": builderScreen,
 };
 
 const root = document.getElementById("app");

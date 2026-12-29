@@ -1,6 +1,6 @@
-import { duration, h, spokenDuration, topbar } from "../dom.js";
+import { announce, download, duration, h, spokenDuration, topbar } from "../dom.js";
 import { path } from "../path.js";
-import { session, startRun } from "../session.js";
+import { newScenario, session, startRun } from "../session.js";
 import { turnFacts } from "../turn.js";
 import { VERDICT } from "../verdict.js";
 import { startScreen } from "./start.js";
@@ -12,27 +12,35 @@ export async function resultsScreen() {
   const verdict = VERDICT[results.outcome];
 
   const problem = h("p", { class: "notice", role: "alert", hidden: true });
-  const again = h(
-    "button",
-    {
-      class: "button main",
-      onclick: async () => {
-        again.disabled = true;
-        try {
-          const { players } = run;
-          Object.assign(session.setup, { mode: run.mode, side: run.side ?? session.setup.side });
-          await startRun(scenario);
-          session.run.players = players;
-          location.hash = "#/run";
-        } catch (error) {
-          problem.textContent = error.message;
-          problem.hidden = false;
-          again.disabled = false;
-        }
-      },
-    },
-    "Play again",
-  );
+  const again = h("button", { class: "button main", onclick: () => play(async () => ({ scenario, by: run.by })) }, "Play again");
+  const another = h("button", { class: "button", onclick: writeAnother }, "Play a new scenario");
+  another.hidden = !scenario.can_vary;
+
+  async function writeAnother() {
+    another.textContent = "Writing a new scenario…";
+    announce(another.textContent);
+    await play(() => newScenario(scenario.base));
+    another.textContent = "Play a new scenario";
+  }
+
+  async function play(choose) {
+    again.disabled = another.disabled = true;
+    problem.hidden = true;
+    try {
+      const { players } = run;
+      const next = await choose();
+      // The user went to another page in the meantime.
+      if (!again.isConnected) return;
+      Object.assign(session.setup, { mode: run.mode, side: run.side ?? session.setup.side });
+      await startRun(next.scenario, next.by);
+      session.run.players = players;
+      location.hash = "#/run";
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+      again.disabled = another.disabled = false;
+    }
+  }
 
   const element = h(
     "div",
@@ -50,8 +58,9 @@ export async function resultsScreen() {
           "div",
           { class: "actions" },
           again,
+          another,
           h("a", { class: "button", href: "#/" }, "Change the setup"),
-          h("button", { class: "button", onclick: () => download(run) }, "Download the command history"),
+          h("button", { class: "button", onclick: () => downloadHistory(run) }, "Download the command history"),
         ),
         problem,
       ),
@@ -200,7 +209,7 @@ function transcript(turn) {
     .join("\n");
 }
 
-function download(run) {
+function downloadHistory(run) {
   const lines = [
     `Attack Stack: ${run.scenario.name}`,
     VERDICT[run.results.outcome].title,
@@ -210,7 +219,5 @@ function download(run) {
     lines.push("", `Turn ${turn.number}, ${turn.side}, ${duration(turn.clock)}: ${turn.title}`);
     lines.push(transcript(turn), `Result: ${turn.summary}`);
   }
-  const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain" }));
-  h("a", { href: url, download: "attack-stack-commands.txt" }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  download("attack-stack-commands.txt", lines.join("\n") + "\n");
 }

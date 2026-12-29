@@ -73,6 +73,21 @@ export function choice(label, options, value, onchange) {
   );
 }
 
+/** One thing to turn on or off, with what it means. */
+export function check(label, detail, checked, onchange) {
+  const input = h("input", { type: "checkbox", checked, onchange: () => onchange(input.checked) });
+  const help = h("span", { class: "soft small", id: `check-${++ids}` }, detail);
+  input.setAttribute("aria-describedby", help.id);
+  return h("label", { class: "check" }, input, h("strong", {}, label), help);
+}
+
+/** Give the user text as a file. */
+export function download(name, text, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function topbar(...children) {
   return h(
     "header",

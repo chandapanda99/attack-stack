@@ -122,6 +122,8 @@ class Scenario:
     head_starts: tuple[float, ...] = (1,)
     # The longest head start when a person defends. It leaves them at least two moves: one to look and one to act.
     fair_head_start: int = 0
+    # Who is attacked and what is at stake, when the scenario was written for this run.
+    story: str = ""
     _by_id: dict[str, Move] = field(init=False, repr=False, default_factory=dict)
 
     def __post_init__(self) -> None:

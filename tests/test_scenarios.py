@@ -1,5 +1,7 @@
 """Checks that hold for every attack, and how the main defenses work out in each."""
 
+import random
+
 import pytest
 
 from attackstack.engine.game import Decision, Run
@@ -71,10 +73,16 @@ def finish(scenario, seed: int) -> Run:
     return run
 
 
-def test_no_attack_is_lopsided_and_each_has_its_own_odds():
+# Attacks whose odds follow published figures. The README says which.
+REAL_LIFE_ODDS = {"phishing": (0.30, 0.45), "leaked-cloud-key": (0.36, 0.50), "denial-of-service": (0.17, 0.31)}
+
+
+def test_each_attack_has_its_own_odds_and_they_stay_in_range():
     runs = 500
     odds = {id_: sum(finish(s, n).outcome == "attacker" for n in range(runs)) / runs for id_, s in SCENARIOS.items()}
-    assert all(0.25 <= share <= 0.57 for share in odds.values()), odds
+    for id_, share in odds.items():
+        low, high = REAL_LIFE_ODDS.get(id_, (0.25, 0.57))
+        assert low <= share <= high, odds
     assert max(odds.values()) - min(odds.values()) >= 0.06, odds
 
 
@@ -163,7 +171,28 @@ QUICKEST = {
     "sql-injection": ("dump_records", "list_tables", "probe_search"),
     "web-shell": ("steal_records", "read_config", "start_shell", "upload_shell", "find_form"),
     "ransomware": ("encrypt_files", "delete_backups", "bring_tool", "look_around", "sign_in"),
+    "phishing": ("steal_mail", "sign_in", "send_emails", "make_page"),
+    "leaked-cloud-key": ("copy_storage", "list_storage", "test_key", "find_key"),
+    "denial-of-service": ("keep_going", "flood_line", "rent_bots"),
 }
+# Hidden facts that can end the attack by themselves, set in the attacker's favor.
+LUCKY_WORLD = {
+    "phishing": {"large_mailbox": False},
+    "leaked-cloud-key": {"quarantined": False, "large_store": False},
+    "denial-of-service": {"line_holds": False},
+}
+
+
+class Lucky(random.Random):
+    """Every chance the attacker takes pays off, except that nobody has a second factor."""
+
+    def __init__(self):
+        super().__init__(1)
+        self.draws = 0
+
+    def random(self) -> float:
+        self.draws += 1
+        return 0.0 if self.draws <= 100 else 0.99
 
 
 @every_attack
@@ -171,6 +200,11 @@ def test_a_person_defending_always_gets_two_moves(scenario):
     fewest = 99
     for seed in range(60):
         run = Run(scenario, seed, scenario.fair_head_start)
+        for name, value in LUCKY_WORLD.get(scenario.id, {}).items():
+            assert hasattr(run.world, name)
+            setattr(run.world, name, value)
+        if scenario.id == "phishing":
+            run.rng = Lucky()
         while run.outcome is None:
             wanted = QUICKEST[scenario.id] if run.to_move == "attacker" else ()
             possible = {m.id for m in run.options()}
@@ -186,3 +220,108 @@ def test_a_direct_attacker_cannot_finish_sql_injection_before_the_defender_moves
     for move in ("probe_search", "list_tables", "dump_records"):
         run.play(Decision(move, "", ""))
     assert run.outcome is None and run.to_move == "defender"
+
+
+def wave(seed: int):
+    """A company that has just been emailed for the first time."""
+    run = Run(SCENARIOS["phishing"], seed, 1)
+    run.play(Decision("make_page", "", ""))
+    run.play(Decision("send_emails", "", ""))
+    return run.world
+
+
+def test_phishing_steps_follow_the_published_rates():
+    worlds = [wave(seed) for seed in range(3000)]
+    caught = [name for w in worlds for name in w.caught]
+    # 1.57% of 100 people, a little less because one wave catches at most three.
+    assert 1.35 <= len(caught) / len(worlds) <= 1.62
+    assert 0.69 <= sum(len(w.protected) for w in worlds) / len(caught) <= 0.77
+    approved = 0
+    for seed in range(3000):
+        run = Run(SCENARIOS["phishing"], seed, 1)
+        run.world.page_ready, run.world.caught, run.world.protected = True, ["mia"], {"mia"}
+        run.play(Decision("sign_in", "", ""))
+        approved += run.play(Decision("send_prompts", "", "")).worked
+    assert 0.035 <= approved / 3000 <= 0.065
+
+
+QUIET_MAIL = "restart_mail"
+
+
+def signed_in(*moves: str) -> Run:
+    """The attacker caught the password of someone without a second factor and used it."""
+    return play("phishing", "make_page", QUIET_MAIL, "sign_in", *moves, caught=["mia"])
+
+
+def test_a_reset_ends_the_session_but_not_the_forwarding_rule():
+    run = signed_in("read_login_log", "add_rule", "reset_accounts")
+    assert run.world.session is None
+    run.play(Decision("collect_forwarded", "", ""))
+    assert run.outcome == "attacker"
+
+
+def test_turning_off_forwarding_stops_a_rule_that_is_already_there():
+    run = signed_in("read_login_log", "add_rule", "check_rules")
+    run.to_move = "defender"
+    run.play(Decision("stop_forwarding", "", ""))
+    assert not run.play(Decision("collect_forwarded", "", "")).worked
+
+
+def test_a_second_factor_stops_a_caught_password():
+    run = play("phishing", "make_page", QUIET_MAIL, "sign_in", caught=["mia"], protected={"mia"})
+    assert not run.turns[-1].worked and run.world.session is None
+
+
+FOUND_STORAGE = ("find_key", "check_bill", "test_key", "read_trail", "list_storage", "check_bill")
+
+
+def test_a_hidden_account_survives_turning_off_the_leaked_key():
+    run = play("leaked-cloud-key", *FOUND_STORAGE, "create_user", "revoke_key", quarantined=False, large_store=False)
+    assert not run.play(Decision("copy_storage", "", "")).worked
+    run.play(Decision("check_bill", "", ""))
+    assert run.play(Decision("switch_user", "", "")).worked
+    run.play(Decision("check_bill", "", ""))
+    run.play(Decision("copy_storage", "", ""))
+    assert run.outcome == "attacker"
+
+
+def test_storage_that_is_open_only_to_the_office_refuses_every_key():
+    run = play("leaked-cloud-key", *FOUND_STORAGE, "create_user", "limit_storage", quarantined=False)
+    assert not run.play(Decision("copy_storage", "", "")).worked
+
+
+def test_a_key_the_provider_restricted_shows_who_it_is_and_nothing_else():
+    run = play("leaked-cloud-key", "find_key", "check_bill", "test_key", "read_alerts", "list_storage", quarantined=True)
+    test, listing = [t for t in run.turns if t.move.id in ("test_key", "list_storage")]
+    assert test.worked and not listing.worked
+    assert "find" in run.world.seen
+
+
+LINE_FLOODED = ("rent_bots", "check_disk", "flood_line", "check_line")
+
+
+def test_a_filter_ends_the_outage_until_the_attacker_goes_around_it():
+    facts = {"line_holds": False, "rented": 8}
+    run = play("denial-of-service", *LINE_FLOODED, "keep_going", "turn_on_filter", **facts)
+    assert run.world.down_for == 2
+    assert not run.play(Decision("keep_going", "", "")).worked
+    assert run.world.down_for == 0
+    run.play(Decision("check_disk", "", ""))
+    run.play(Decision("find_origin", "", ""))
+    run.play(Decision("check_disk", "", ""))
+    assert run.play(Decision("flood_origin", "", "")).worked
+    run.play(Decision("lock_origin", "", ""))
+    assert not run.play(Decision("keep_going", "", "")).worked
+
+
+def test_a_flood_of_searches_passes_the_filter_but_not_the_limit():
+    before = ("look_for_slow_page", "check_disk", "rent_bots", "check_disk", "flood_pages", "read_web_log")
+    run = play("denial-of-service", *before, "keep_going", "turn_on_filter", server_copes=False, rented=8)
+    assert run.play(Decision("keep_going", "", "")).worked
+    run.play(Decision("limit_requests", "", ""))
+    assert not run.play(Decision("keep_going", "", "")).worked
+
+
+def test_an_attacker_whose_rented_time_is_over_has_to_stop():
+    run = play("denial-of-service", *LINE_FLOODED, line_holds=False, rented=1)
+    assert run.attacker_done and not run.world.damage_left

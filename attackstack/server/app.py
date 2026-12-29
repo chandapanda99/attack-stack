@@ -28,14 +28,20 @@ from ..ai.connections import (
 )
 from ..ai.players import ExplanationReply, Level, Players
 from ..ai.settings_file import FileProblem, describe_place, find_file, read_file
+from ..ai.writer import Writer
 from ..engine import coach
 from ..engine.game import Decision, Run, Turn, technique_dict
+from ..engine.scenario import Scenario
 from ..engine.world import Side
 from ..scenarios import SCENARIOS
+from ..variations import VARIATIONS, Picks, odds, parts
+from ..variations.custom import BadFile, CustomScenario, Library, NotReady, as_file
+from ..variations.kit import MAX_PHRASE, STORY_LENGTH
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 APP_HEADER = "x-attack-stack"
 RUNS_KEPT = 20
+NEW_SCENARIOS_KEPT = 20
 
 
 Mode = Literal["automatic", "choice", "manual"]
@@ -54,7 +60,7 @@ class StartRun(BaseModel):
         if self.mode == "automatic":
             self.side = None
         elif self.side is None:
-            raise ValueError("Choose a side to play.")
+            raise ValueError("Choose a side to play...")
         return self
 
 
@@ -75,6 +81,16 @@ class SaveConnection(ConnectionInput):
 
 class SaveRoles(BaseModel):
     roles: dict[Role, str | None]
+
+
+class Describe(BaseModel):
+    description: str = Field(min_length=3, max_length=300)
+
+
+class Mix(BaseModel):
+    attack: str
+    obstacles: list[str] = Field(default=[], max_length=40)
+    guardrails: list[str] = Field(default=[], max_length=40)
 
 
 class LiveRun:
@@ -206,6 +222,51 @@ def turn_dict(turn: Turn, live: LiveRun) -> dict[str, Any]:
     }
 
 
+def scenario_dict(scenario: Scenario, base: str) -> dict[str, Any]:
+    """`base` is the attack that this scenario belongs to."""
+    return {
+        "id": scenario.id,
+        "base": base,
+        "name": scenario.name,
+        "summary": scenario.summary,
+        "story": scenario.story,
+        "asset": scenario.asset,
+        "stages": [{"id": stage.id, "name": stage.name} for stage in scenario.stages],
+        "attacker_goal": scenario.attacker_goal,
+        "defender_goal": scenario.defender_goal,
+        "attacker_brief": scenario.attacker_brief,
+        "defender_brief": scenario.defender_brief,
+        "attacker_prompt": scenario.attacker_prompt,
+        "defender_prompt": scenario.defender_prompt,
+        "can_vary": base in VARIATIONS,
+    }
+
+
+def attack_parts(scenario: Scenario) -> dict[str, Any]:
+    """Everything a user can choose when they build a scenario for this attack."""
+    variation = VARIATIONS[scenario.id]
+    stage_of = {o.id: o.before or scenario.move(o.blocks[0]).stage for o in variation.obstacles}
+    return {
+        "id": scenario.id,
+        "name": scenario.name,
+        "summary": scenario.summary,
+        "stages": [{"id": stage.id, "name": stage.name} for stage in scenario.stages],
+        "words": [
+            {"id": w.id, "label": w.label, "meaning": w.meaning, "usual": w.usual, "one_word": w.one_word}
+            for w in variation.words
+        ],
+        "obstacles": [
+            {"id": o.id, "label": o.label, "idea": o.idea, "stage": o.stage, "before": stage_of[o.id]}
+            for o in variation.obstacles
+        ],
+        "guardrails": [
+            {"id": g.id, "label": g.label, "idea": g.idea, "not_with": g.not_with, "never_with": g.never_with}
+            for g in variation.guardrails
+        ],
+        "examples": [{"organization": s.organization, "story": s.story, "words": s.words} for s in variation.prepared],
+    }
+
+
 def open_settings() -> SettingsStore:
     path = find_file()
     if path is None:
@@ -219,7 +280,12 @@ def open_settings() -> SettingsStore:
 def create_app(store: SettingsStore | None = None, players: Players | None = None) -> FastAPI:
     store = store or open_settings()
     players = players or Players(store)
+    writer = Writer(store, players.client)
     runs: OrderedDict[str, LiveRun] = OrderedDict()
+    new_scenarios: OrderedDict[str, Scenario] = OrderedDict()
+    library = Library(store.path.parent / "scenarios")
+    odds_lock = asyncio.Lock()
+    odds_asked = 0
     api = APIRouter(prefix="/api")
 
     def connection_dict(connection: Connection) -> dict[str, Any]:
@@ -260,30 +326,144 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
             raise HTTPException(404, "This run is no longer available. Start a new one.")
         return runs[run_id]
 
+    def keep(scenario: Scenario) -> None:
+        """Runs can use this scenario until many newer ones have been made."""
+        new_scenarios[scenario.id] = scenario
+        while len(new_scenarios) > NEW_SCENARIOS_KEPT:
+            new_scenarios.popitem(last=False)
+
+    def find_custom(custom_id: str) -> CustomScenario:
+        try:
+            return library.get(custom_id)
+        except KeyError:
+            raise HTTPException(404, "That scenario is no longer on this computer.") from None
+
+    def custom_dict(custom_id: str, scenario: CustomScenario) -> dict[str, Any]:
+        return {**scenario.model_dump(include=set(CustomScenario.model_fields)), "id": custom_id}
+
     @api.get("/scenarios")
     def list_scenarios() -> list[dict[str, Any]]:
-        return [
-            {
-                "id": s.id,
-                "name": s.name,
-                "summary": s.summary,
-                "asset": s.asset,
-                "stages": [{"id": stage.id, "name": stage.name} for stage in s.stages],
-                "attacker_goal": s.attacker_goal,
-                "defender_goal": s.defender_goal,
-                "attacker_brief": s.attacker_brief,
-                "defender_brief": s.defender_brief,
-                "attacker_prompt": s.attacker_prompt,
-                "defender_prompt": s.defender_prompt,
-            }
-            for s in SCENARIOS.values()
-        ]
+        return [scenario_dict(s, s.id) for s in SCENARIOS.values()]
+
+    @api.post("/scenarios/{scenario_id}/new", status_code=201)
+    async def new_scenario(scenario_id: str) -> dict[str, Any]:
+        """Write another scenario for this attack, with other names and other obstacles."""
+        if scenario_id not in VARIATIONS:
+            raise HTTPException(404, "There are no other scenarios for that attack.")
+        written = await writer.write(SCENARIOS[scenario_id])
+        keep(written.scenario)
+        return {
+            "scenario": scenario_dict(written.scenario, scenario_id),
+            "written_by": written.written_by,
+            "fallback": written.fallback,
+        }
+
+    @api.get("/builder")
+    def builder() -> dict[str, Any]:
+        """What the page needs to build a scenario."""
+        return {
+            "attacks": [attack_parts(SCENARIOS[id_]) for id_ in VARIATIONS],
+            "story_length": STORY_LENGTH,
+            "longest_phrase": MAX_PHRASE,
+        }
+
+    @api.post("/builder/{attack}/draft")
+    async def draft(attack: str, body: Describe) -> dict[str, Any]:
+        """Let an AI fill in the page from the user's description. Nothing is saved."""
+        if attack not in VARIATIONS:
+            raise HTTPException(404, "There are no other scenarios for that attack.")
+        try:
+            setting, picks, by = await writer.draft(SCENARIOS[attack], " ".join(body.description.split()))
+        except AIUnavailable as problem:
+            raise HTTPException(503, str(problem)) from None
+        return {
+            "organization": setting.organization,
+            "story": setting.story,
+            "words": setting.words,
+            "obstacles": picks.obstacles,
+            "guardrails": picks.guardrails,
+            "written_by": by,
+        }
+
+    @api.post("/builder/check")
+    def check_custom(body: CustomScenario) -> dict[str, str]:
+        """What to change in each field that is not right yet."""
+        return body.problems()
+
+    @api.post("/builder/odds")
+    async def find_odds(body: Mix) -> dict[str, Any]:
+        """How often each side wins with this mix. It plays hundreds of games, so only the newest question is answered."""
+        nonlocal odds_asked
+        if body.attack not in VARIATIONS:
+            raise HTTPException(404, "There are no other scenarios for that attack.")
+        picks = Picks(tuple(body.obstacles), tuple(body.guardrails))
+        try:
+            parts(body.attack, picks)
+        except ValueError as problem:
+            raise HTTPException(422, f"{problem}.") from None
+        odds_asked += 1
+        mine = odds_asked
+        async with odds_lock:
+            if mine != odds_asked:
+                raise HTTPException(409, "The scenario has changed since.")
+            found = await asyncio.to_thread(odds, SCENARIOS[body.attack], picks)
+        return {"attacker": round(found.attacker, 2), "favors": found.favors, "usual": VARIATIONS[body.attack].target}
+
+    @api.get("/custom")
+    def list_custom() -> dict[str, Any]:
+        saved, unreadable = library.all()
+        scenarios = []
+        for id_, scenario in saved.items():
+            preview = scenario.preview()
+            about = scenario_dict(preview, scenario.attack) if preview else None
+            scenarios.append(
+                {
+                    **custom_dict(id_, scenario),
+                    "preview": about and {part: about[part] for part in ("summary", "attacker_goal", "defender_goal", "stages")},
+                }
+            )
+        return {"scenarios": scenarios, "unreadable": unreadable}
+
+    @api.post("/custom", status_code=201)
+    def add_custom(body: CustomScenario) -> dict[str, Any]:
+        return custom_dict(library.save(body), body)
+
+    @api.post("/custom/file", status_code=201)
+    def add_shared(body: dict[str, Any]) -> dict[str, Any]:
+        """Save a scenario from a file that somebody shared."""
+        custom_id = library.add_shared(body)
+        return custom_dict(custom_id, library.get(custom_id))
+
+    @api.get("/custom/{custom_id}/file")
+    def custom_file(custom_id: str) -> dict[str, Any]:
+        return as_file(find_custom(custom_id)).model_dump()
+
+    @api.put("/custom/{custom_id}")
+    def update_custom(custom_id: str, body: CustomScenario) -> dict[str, Any]:
+        find_custom(custom_id)
+        return custom_dict(library.save(body, custom_id), body)
+
+    @api.delete("/custom/{custom_id}")
+    def delete_custom(custom_id: str) -> dict[str, Any]:
+        find_custom(custom_id)
+        library.delete(custom_id)
+        return list_custom()
+
+    @api.post("/custom/{custom_id}/play", status_code=201)
+    async def play_custom(custom_id: str) -> dict[str, Any]:
+        """Get a saved scenario ready for a run."""
+        custom = find_custom(custom_id)
+        if custom.problems():
+            raise HTTPException(409, "This scenario needs a change before you can play it. Edit it under Your scenarios.")
+        scenario = await asyncio.to_thread(custom.build, random.Random())
+        keep(scenario)
+        return {"scenario": scenario_dict(scenario, custom.attack), "written_by": None, "fallback": None}
 
     @api.post("/runs", status_code=201)
     def start_run(body: StartRun) -> dict[str, Any]:
-        scenario = SCENARIOS.get(body.scenario)
+        scenario = SCENARIOS.get(body.scenario) or new_scenarios.get(body.scenario)
         if scenario is None:
-            raise HTTPException(404, "That attack does not exist.")
+            raise HTTPException(404, "That scenario is no longer available. Start a new one.")
         seed = random.randrange(1_000_000) if body.seed is None else body.seed
         run_id = uuid4().hex
         run = Run(scenario, seed)
@@ -396,6 +576,14 @@ def create_app(store: SettingsStore | None = None, players: Players | None = Non
 
     @app.exception_handler(SettingsError)
     async def settings_error(_: Request, problem: SettingsError) -> JSONResponse:
+        return JSONResponse({"detail": str(problem)}, 422)
+
+    @app.exception_handler(NotReady)
+    async def not_ready(_: Request, problem: NotReady) -> JSONResponse:
+        return JSONResponse({"detail": str(problem), "fields": problem.fields}, 422)
+
+    @app.exception_handler(BadFile)
+    async def bad_file(_: Request, problem: BadFile) -> JSONResponse:
         return JSONResponse({"detail": str(problem)}, 422)
 
     @app.exception_handler(RequestValidationError)

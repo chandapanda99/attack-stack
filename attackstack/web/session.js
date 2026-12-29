@@ -3,11 +3,33 @@ import { api } from "./api.js";
 /** The run on screen. It is not saved, so closing or reloading the page ends it. */
 export const session = {
   run: null,
-  /** What was chosen on the start screen. `mode` is automatic, choice or manual. */
-  setup: { scenario: null, mode: "automatic", side: "defender", showOpponent: false },
+  /**
+   * What was chosen on the start screen. `source` is new, standard or own, and `own` is the id of one of the user's
+   * scenarios. `mode` is automatic, choice or manual.
+   */
+  setup: { scenario: null, source: "new", own: null, mode: "automatic", side: "defender", showOpponent: false },
+  /** The user's scenario on the builder page: its id, or "new". */
+  editing: "new",
+  /** The attack that a new scenario starts with. */
+  newAttack: null,
+  /** Unsaved changes by scenario, so that visiting another page does not lose them. */
+  drafts: new Map(),
 };
 
-export async function startRun(scenario) {
+/** Write another scenario for this attack. `by` says who wrote it, or why the chosen AI did not. */
+export async function newScenario(attack) {
+  const { scenario, written_by, fallback } = await api("POST", `/scenarios/${attack}/new`);
+  return { scenario, by: { written_by, fallback } };
+}
+
+/** Get one of the user's own scenarios ready to play. */
+export async function ownScenario(id) {
+  const { scenario, written_by, fallback } = await api("POST", `/custom/${id}/play`);
+  return { scenario, by: { written_by, fallback } };
+}
+
+/** `by` comes from newScenario. The standard scenarios have none. */
+export async function startRun(scenario, by = null) {
   const { mode, side, showOpponent } = session.setup;
   const { id, state } = await api("POST", "/runs", {
     scenario: scenario.id,
@@ -18,6 +40,7 @@ export async function startRun(scenario) {
   session.run = {
     id,
     scenario,
+    by,
     mode,
     /** The side the user plays, or null when they watch. */
     side: mode === "automatic" ? null : side,

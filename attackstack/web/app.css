@@ -116,6 +116,7 @@ a {
 
 button,
 input,
+textarea,
 select {
   font: inherit;
   color: inherit;
@@ -177,6 +178,50 @@ select {
   opacity: 1;
 }
 
+.check {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 var(--space-3);
+  align-items: start;
+  padding: var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.check:hover,
+.check:has(:checked) {
+  border-color: var(--accent);
+}
+
+.check:has(:disabled) {
+  border-color: var(--line-strong);
+  border-style: dashed;
+  cursor: default;
+}
+
+.check:has(:disabled) strong {
+  color: var(--ink-soft);
+}
+
+.check input {
+  grid-row: span 2;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0.125rem 0 0;
+  accent-color: var(--accent);
+}
+
+.check > .small {
+  grid-column: 2;
+}
+
+.check .note {
+  display: block;
+  color: var(--problem);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -196,6 +241,7 @@ select {
 }
 
 .field input,
+.field textarea,
 .field select {
   width: 100%;
   min-height: 2.75rem;
@@ -203,6 +249,35 @@ select {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--surface);
+}
+
+.field textarea {
+  min-height: 7rem;
+  resize: vertical;
+}
+
+/* Names that end up in commands look the way they will there */
+.field .in-commands {
+  font-family: var(--font-terminal);
+}
+
+.field [aria-invalid] {
+  border-color: var(--problem);
+}
+
+.field-problem {
+  color: var(--problem);
+  font-size: var(--text-small);
+}
+
+.field-foot > :last-child {
+  flex: none;
+}
+
+.field-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
 }
 
 .choice {
@@ -219,6 +294,7 @@ select {
   place-items: center;
   min-height: 2.625rem;
   padding: 0 var(--space-3);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -273,6 +349,12 @@ select {
   justify-content: space-between;
   gap: var(--space-2) var(--space-6);
   min-height: 3rem;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-6);
 }
 
 .brand {
@@ -381,20 +463,12 @@ select {
 .start {
   display: grid;
   gap: var(--space-6);
-  margin-top: var(--space-6);
+  margin-top: var(--space-4);
 }
 
 .start .intro {
   display: grid;
-  gap: var(--space-3);
-}
-
-.start .intro p {
-  max-width: 44rem;
-}
-
-.start .intro p:not(.small) {
-  font-size: var(--text-lead);
+  gap: var(--space-2);
 }
 
 .versus {
@@ -409,9 +483,9 @@ select {
   --slant: 1.25rem;
 
   display: grid;
-  grid-template-rows: auto 1fr auto;
-  gap: var(--space-4);
-  padding: var(--space-6);
+  gap: var(--space-2);
+  align-content: start;
+  padding: var(--space-4) var(--space-6);
 }
 
 .corner.attacker {
@@ -430,6 +504,21 @@ select {
   color: var(--defender-screen-ink);
 }
 
+.corner-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-6);
+  min-height: 2.75rem;
+}
+
+.corner .field {
+  grid-template-columns: auto minmax(0, 11rem);
+  gap: var(--space-3);
+  align-items: center;
+}
+
 .corner h2 {
   font-size: var(--text-title);
   letter-spacing: -0.03em;
@@ -441,11 +530,6 @@ select {
 
 .corner.defender h2 {
   color: var(--defender-screen-mark);
-}
-
-.corner .goal {
-  font-size: var(--text-lead);
-  line-height: 1.4;
 }
 
 .corner select {
@@ -464,7 +548,12 @@ select {
 }
 
 .setup .field {
-  flex: 0 1 17rem;
+  flex: 0 1 auto;
+}
+
+.setup .field select {
+  width: 17rem;
+  max-width: 100%;
 }
 
 .setup .button.main {
@@ -478,7 +567,7 @@ select {
 
 .run {
   display: grid;
-  grid-template-rows: auto auto minmax(13rem, 1fr) minmax(15rem, auto);
+  grid-template-rows: auto auto minmax(10rem, 1fr) auto;
   gap: var(--space-3);
   height: 100dvh;
   min-height: 44rem;
@@ -628,9 +717,9 @@ select {
 
 .lower {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 22rem;
+  grid-template-columns: minmax(0, 1fr) clamp(22rem, 30%, 34rem);
   gap: var(--space-3);
-  min-height: 0;
+  min-height: clamp(18rem, 41dvh, 28rem);
 }
 
 .panel {
@@ -640,11 +729,12 @@ select {
   background: var(--surface);
 }
 
+/* Long text scrolls here, so the terminals keep their size from turn to turn. */
 .explain {
+  container-type: size;
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-4);
   align-content: start;
-  max-height: 21rem;
   overflow-y: auto;
 }
 
@@ -670,7 +760,20 @@ select {
 
 .explain-body {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-4);
+}
+
+/* Larger text keeps the lines short when the card is wide. */
+@container (min-width: 64rem) {
+  .explain h2 {
+    font-size: var(--text-heading);
+  }
+
+  .explain p:not(.small),
+  .explain li,
+  .explain h3 {
+    font-size: var(--text-lead);
+  }
 }
 
 .explain-columns {
@@ -698,14 +801,21 @@ select {
   font-weight: 600;
 }
 
+/* The score takes the spare height, so the buttons stay together at the bottom. */
 .controls {
   display: grid;
+  grid-template-rows: 1fr;
   gap: var(--space-3);
-  align-content: space-between;
+  align-content: start;
+}
+
+.controls:has(> .moves:not([hidden])) {
+  grid-template-rows: none;
 }
 
 .controls .actions .button {
   flex: 1;
+  min-height: 3.25rem;
 }
 
 .controls .button.wide {
@@ -714,12 +824,7 @@ select {
 
 .score {
   display: grid;
-  gap: var(--space-1);
-}
-
-.score div {
-  display: flex;
-  justify-content: space-between;
+  grid-template-columns: 1fr 1fr;
   gap: var(--space-3);
 }
 
@@ -728,8 +833,9 @@ select {
 }
 
 .score dd {
+  font-size: var(--text-heading);
   font-weight: 700;
-  text-align: right;
+  line-height: 1.25;
 }
 
 .lost {
@@ -762,10 +868,12 @@ select {
 
 .moves {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
   gap: var(--space-2);
 }
 
 .moves h2 {
+  grid-column: 1 / -1;
   font-size: var(--text-lead);
 }
 
@@ -996,7 +1104,7 @@ td.number {
 
 .roles {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
 }
 
@@ -1041,6 +1149,91 @@ td.number {
   gap: var(--space-4);
 }
 
+/* The user's own scenarios */
+
+.builder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20rem;
+  gap: var(--space-8);
+  align-items: start;
+  margin-top: var(--space-6);
+}
+
+.builder > .section,
+.builder > .actions,
+.builder > .notice {
+  grid-column: 1;
+}
+
+.checks {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.difficulty {
+  display: grid;
+  gap: var(--space-4);
+  position: sticky;
+  top: var(--space-4);
+  grid-column: 2;
+  grid-row: 1 / span 8;
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+}
+
+.odds {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.odds.waiting-for-odds > :not(h3) {
+  opacity: 0.45;
+}
+
+.odds-bar {
+  display: flex;
+  gap: 2px;
+  height: 0.75rem;
+}
+
+.odds-bar span {
+  flex: var(--share) 0 0;
+  min-width: 3px;
+  background: var(--attacker);
+}
+
+.odds-bar span + span {
+  background: var(--defender);
+}
+
+.odds-names {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+}
+
+/* A short, upright path beside the form */
+.difficulty .path {
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+}
+
+.difficulty .path li {
+  --along: 180deg;
+
+  min-height: 1.5rem;
+  padding: 0 0 0 2.25rem;
+}
+
+.difficulty .path li::before {
+  top: 0;
+  bottom: calc(-1 * var(--space-2));
+  left: 0.625rem;
+  right: auto;
+  width: 3px;
+  height: auto;
+}
+
 /* Smaller windows */
 
 @media (max-width: 60rem) {
@@ -1054,6 +1247,17 @@ td.number {
     display: contents;
   }
 
+  .builder {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .difficulty {
+    position: static;
+    grid-column: 1;
+    grid-row: auto;
+    max-height: none;
+  }
+
   .controls {
     position: sticky;
     bottom: 0;
@@ -1062,7 +1266,7 @@ td.number {
   }
 
   .explain {
-    max-height: none;
+    container-type: inline-size;
   }
 
   .terminal .screen {
@@ -1101,6 +1305,10 @@ td.number {
   .setup .field,
   .setup .button.main {
     flex: 1 1 100%;
+  }
+
+  .setup .field select {
+    width: 100%;
   }
 
   .path {

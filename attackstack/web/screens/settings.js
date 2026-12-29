@@ -70,10 +70,11 @@ export async function settingsScreen() {
             role("Attacker", "attacker"),
             role("Defender", "defender"),
             role("Explanations", "explainer"),
+            role("New scenarios", "writer"),
           ),
           problem,
           settings.file && h("p", {}, "Your settings file chooses the players each time Attack Stack starts. A change here lasts until you close it."),
-          h("p", { class: "soft small" }, "If a service stops answering during a run, the built-in rules take that turn."),
+          h("p", { class: "soft small" }, "If a service stops answering during a run, the built-in rules take that turn. Without a service for new scenarios, the app combines prepared settings with random obstacles."),
         ),
         h(
           "section",

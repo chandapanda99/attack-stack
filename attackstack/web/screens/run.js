@@ -419,6 +419,8 @@ export async function runScreen() {
     commandInput.readOnly = !ready;
     commandInput.placeholder = usersTurn() ? "Type a command, then press Enter" : "Wait for the other side";
     if (moves.hidden) return;
+    // Keep the space of the buttons while the other side moves, so the terminals do not change size.
+    moves.style.minHeight = usersTurn() ? "" : `${moves.offsetHeight}px`;
     const hadFocus = moves.contains(document.activeElement);
     const heading = h("h2", { tabindex: "-1" }, usersTurn() ? "Choose your move" : `The ${other(run.side)} is moving…`);
     moves.replaceChildren(
@@ -441,9 +443,18 @@ export async function runScreen() {
     return h("div", { class: "known" }, h("h3", {}, "What you know now"), h("ul", {}, facts.map((fact) => h("li", {}, fact))));
   }
 
+  /** The story of a new scenario, and why the chosen AI did not write it if it could not. */
+  function setting(story) {
+    return [
+      story && h("p", {}, story),
+      run.by?.fallback && h("p", { class: "notice" }, `${run.by.fallback} This scenario uses a prepared setting instead.`),
+    ].filter(Boolean);
+  }
+
   function introduction() {
     if (!run.side) {
       return [
+        ...setting(run.scenario.story),
         h("h2", {}, "The attacker moves first"),
         h("p", {}, "It can make several moves before the defender starts. Select Next turn to play each move, or choose Auto-play to let the run play by itself."),
         h("p", {}, "Each move appears in a terminal above and is explained here. Select any move to read about it again."),
@@ -451,6 +462,7 @@ export async function runScreen() {
     }
     return [
       h("h2", {}, `You are the ${run.side}`),
+      ...setting(),
       h("p", {}, run.scenario[`${run.side}_brief`]),
       h("p", {}, h("strong", {}, "Your goal: "), run.scenario[`${run.side}_goal`]),
       run.side === "defender" && h("p", {}, "The attacker may already have been at work for a while."),

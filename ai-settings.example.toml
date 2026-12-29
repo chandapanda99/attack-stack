@@ -5,9 +5,13 @@
 # Who plays each part: the name of a service below, or "rules" for the built-in rules.
 # Leave a line out to use the first service.
 [players]
-attacker = "OpenAI"
+attacker = "rules"
 defender = "OpenAI"
-explanations = "rules"
+explanations = "OpenAI"
+
+# Who writes new scenarios. "rules" combines prepared settings with random obstacles, without an AI
+# A service is asked once for each new scenario
+scenarios = "OpenAI"
 
 # One [[service]] block for each AI service. Remove the # to use one of the others.
 # key_env is the name of an environment variable that holds the key, not the key itself.

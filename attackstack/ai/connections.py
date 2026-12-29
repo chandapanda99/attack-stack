@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 Kind = Literal["openai", "azure", "claude", "ollama", "compatible"]
 Effort = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
-Role = Literal["attacker", "defender", "explainer"]
-ROLES: tuple[Role, ...] = ("attacker", "defender", "explainer")
+Role = Literal["attacker", "defender", "explainer", "writer"]
+ROLES: tuple[Role, ...] = ("attacker", "defender", "explainer", "writer")
 
 NEEDS_ADDRESS = {"azure", "ollama", "compatible"}
 NEEDS_KEY = {"openai", "azure", "claude"}
@@ -72,7 +72,7 @@ class Connection(ConnectionInput):
 
 class Settings(BaseModel):
     connections: list[Connection] = []
-    # None means the built-in rules play that role.
+    # None means the built-in rules play that role, or write the scenarios.
     roles: dict[Role, str | None] = Field(default_factory=lambda: dict.fromkeys(ROLES))
 
 

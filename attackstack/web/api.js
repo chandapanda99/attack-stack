@@ -1,5 +1,10 @@
-/** An error whose message can be shown to the user. */
-export class ApiError extends Error {}
+/** An error whose message can be shown to the user. `fields` says what to change in each field, if the server knows. */
+export class ApiError extends Error {
+  constructor(message, fields = null) {
+    super(message);
+    this.fields = fields;
+  }
+}
 
 export async function api(method, path, body) {
   let response;
@@ -14,7 +19,7 @@ export async function api(method, path, body) {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError(data?.detail ?? "Something went wrong inside Attack Stack. Try again.");
+    throw new ApiError(data?.detail ?? "Something went wrong inside Attack Stack. Try again.", data?.fields);
   }
   return data;
 }

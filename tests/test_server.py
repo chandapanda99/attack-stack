@@ -59,7 +59,7 @@ def test_roles_need_a_real_connection(client):
     reply = client.put("/api/roles", json={"roles": {"attacker": "missing"}})
     assert reply.status_code == 404
     connection = client.post("/api/connections", json=CONNECTION).json()["id"]
-    roles = {"attacker": connection, "defender": None, "explainer": None}
+    roles = {"attacker": connection, "defender": None, "explainer": None, "writer": None}
     assert client.put("/api/roles", json={"roles": roles}).json()["roles"] == roles
 
 
@@ -124,7 +124,7 @@ def test_manual_play_and_hints(client):
 
 def test_playing_needs_a_side(client):
     reply = client.post("/api/runs", json={"scenario": "ransomware", "mode": "manual"})
-    assert (reply.status_code, reply.json()["detail"]) == (422, "Choose a side to play.")
+    assert (reply.status_code, reply.json()["detail"]) == (422, "Choose a side to play...")
 
 
 def seed_with_head_start(scenario: str, length: int) -> int:

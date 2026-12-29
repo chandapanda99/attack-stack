@@ -52,6 +52,7 @@ class _Players(BaseModel):
     attacker: str | None = None
     defender: str | None = None
     explanations: str | None = None
+    scenarios: str | None = None
 
 
 class _File(BaseModel):
@@ -123,6 +124,7 @@ def read_file(path: Path, environment: Mapping[str, str] = os.environ) -> FileSe
         "attacker": content.players.attacker,
         "defender": content.players.defender,
         "explainer": content.players.explanations,
+        "writer": content.players.scenarios,
     }
     for role, name in chosen.items():
         if name is None:
